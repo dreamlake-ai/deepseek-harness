@@ -9,7 +9,8 @@
 import { ToolBatchExecutionError } from './registry.ts'
 import { TOOL_ABORTED_BEFORE_DISPATCH } from './contracts.ts'
 import type { ToolBatchInput, ToolBatchResult, ToolCallResult } from './registry.ts'
-import { createToolResultMessage, type ToolCallBlock } from '@deepseek-ai/dsh-llm'
+import type { Events } from '@deepseek-ai/cordis'
+import { createToolResultMessage, freezeMessage, type ToolCallBlock, type ToolResultMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolExecutionInput, ToolExecutionMode, ToolExecutionResult, ToolRunContext } from './contracts.ts'
 import type { ScheduledToolDispatch, ToolExecutionPipeline } from './pipeline.ts'
@@ -43,15 +44,19 @@ interface GroupOutcome {
  * {@link DEFAULT_MAX_PARALLEL_TOOL_CALLS} without an override.
  * @param input - raw calls, optional concurrency override, and optional Session owner.
  * @param pipeline - invocation stages that resolve each call's definition.
+ * @param reserved - synchronous capture of a logged result identity; never an effect-admission callback.
  * @returns model-ordered outcomes after every started body has settled.
  * @throws RangeError when the explicit concurrency override is not a positive integer.
  */
-export async function executeToolBatch(input: ToolBatchInput, pipeline: ToolExecutionPipeline): Promise<ToolBatchResult> {
+export async function executeToolBatch(
+  input: ToolBatchInput, pipeline: ToolExecutionPipeline,
+  reserved: (identity: Parameters<Events['tools/result-reserved']>[0]) => void = () => {},
+): Promise<ToolBatchResult> {
   const { calls: toolCalls, signal, agent, toolStep, maxParallelToolCalls } = input
   if (maxParallelToolCalls !== undefined && (!Number.isInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)) {
     throw new RangeError('maxParallelToolCalls must be a positive integer')
   }
-  const settlement = new BatchSettlement(input)
+  const settlement = new BatchSettlement(input, reserved)
   try {
     // Inputs are distinct because tools/execute wrappers may replace `exec.signal`.
     const planned: PlannedCall[] = toolCalls.map(block => ({
@@ -233,24 +238,38 @@ class BatchSettlement {
   private readonly results: ToolCallResult[] = []
   private readonly contexts: UserMessage[] = []
 
-  constructor(private readonly input: ToolBatchInput) {}
+  private readonly messages = new Map<ToolCallBlock['id'], { message: ToolResultMessage; callSeq: SessionSeq }>()
+
+  constructor(
+    private readonly input: ToolBatchInput,
+    private readonly reserved: (identity: Parameters<Events['tools/result-reserved']>[0]) => void,
+  ) {}
 
   start(block: ToolCallBlock): SessionSeq | undefined {
     if (this.input.log === undefined) return undefined
     const { agent, log: { turn, step } } = this.input
     // oxlint-disable-next-line typescript/no-non-null-assertion -- ToolBatchInput requires agent whenever log is provided
-    return agent!.session.append('tool/call', {
+    const session = agent!.session
+    if (this.messages.has(block.id)) throw new Error('tool-call scheduler: duplicate result reservation')
+    const message = createToolResultMessage({ callId: block.id, content: [], isError: false })
+    const callSeq = session.append('tool/call', {
       turn, step, callId: block.id, name: block.name, arguments: block.arguments,
     }).seq
+    this.messages.set(block.id, { message, callSeq })
+    // oxlint-disable-next-line typescript/no-non-null-assertion -- logging requires the owning Agent
+    this.reserved(Object.freeze({ agent: agent!, session, turn, step, callId: block.id, callSeq, messageId: message.id }))
+    return callSeq
   }
 
   commit(block: ToolCallBlock, result: ToolExecutionResult, callSeq: SessionSeq | undefined): void {
     if (this.input.log !== undefined) {
       const { agent, log: { turn, step } } = this.input
+      const reserved = this.messages.get(block.id)
+      if (!reserved || reserved.callSeq !== callSeq) throw new Error('tool-call scheduler: missing result reservation')
       // oxlint-disable-next-line typescript/no-non-null-assertion -- ToolBatchInput requires agent whenever log is provided
       agent!.session.append('tool/result', {
         turn, step,
-        message: createToolResultMessage({ callId: block.id, content: result.content, isError: result.isError }),
+        message: freezeMessage({ ...reserved.message, content: result.content, isError: result.isError }),
         ...result.error?.info ? { error: result.error.info } : {},
         ...result.meta !== undefined ? { meta: result.meta } : {},
       }, {

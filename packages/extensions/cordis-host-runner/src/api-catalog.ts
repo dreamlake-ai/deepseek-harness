@@ -7411,6 +7411,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'exec', description: 'the execution object that traversed the pipeline.' }, { name: 'result', description: 'a deep-frozen snapshot of the final returned result.' }],
   },
   {
+    name: 'tools/result-reserved',
+    mode: 'emit',
+    signature: '\'tools/result-reserved\'( this: Scoped<ToolsService>, reservation: Readonly< { agent: Agent; session: Session; turn: number; step: number; callId: ToolCallId; callSeq: SessionSeq; messageId: MessageId } >, ): undefined',
+    summary: 'Observe a logged root call\'s reserved result identity before policy or dispatch.',
+    description: 'Observe a logged root call\'s reserved result identity before policy or dispatch. Capture synchronously; this notification grants no authority and is not a commit. Observer failures are contained. Effect owners must check their captured identity again at final admission; asynchronous observation cannot authorize a starter.',
+    parameters: [{ name: 'reservation', description: 'frozen identity with the exact owning Agent, Session and call event.' }],
+  },
+  {
     name: 'user-questions/request',
     mode: 'waterfall',
     signature: '\'user-questions/request\'( this: Scoped<Agent>, request: AskUserQuestionRequestEvent, next: () => Promise<AskUserQuestionAnswer>, ): Promise<AskUserQuestionAnswer>',

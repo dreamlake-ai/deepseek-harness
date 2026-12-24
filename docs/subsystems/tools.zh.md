@@ -1194,4 +1194,26 @@ Observe the frozen, lossless-JSON final outcome. Listener failures are contained
 Types: [Scoped](scope.zh.md)
 
 Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
+
+<a id="toolsresult-reserved--emit"></a>
+
+#### `tools/result-reserved` — emit
+
+Observe a logged root call's reserved result identity before policy or dispatch. Capture synchronously; this notification grants no authority and is not a commit. Observer failures are contained. Effect owners must check their captured identity again at final admission; asynchronous observation cannot authorize a starter.
+
+```ts cordis-catalog
+/**
+ * Observe a logged root call's reserved result identity before policy or dispatch.
+ * Capture synchronously; this notification grants no authority and is not a commit.
+ * Observer failures are contained. Effect owners must check their captured identity
+ * again at final admission; asynchronous observation cannot authorize a starter.
+ * @param reservation - frozen identity with the exact owning Agent, Session and call event.
+ * @mode emit
+ */
+'tools/result-reserved'( this: Scoped<ToolsService>, reservation: Readonly< { agent: Agent; session: Session; turn: number; step: number; callId: ToolCallId; callSeq: SessionSeq; messageId: MessageId } >, ): undefined
+```
+
+Types: [Agent](core.zh.md) · [MessageId](llm-streaming.zh.md) · [Scoped](scope.zh.md) · [Session](session.zh.md) · [SessionSeq](session.zh.md) · [ToolCallId](core.zh.md)
+
+Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
 <!-- END GENERATED cordis-surface -->

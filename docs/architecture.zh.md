@@ -117,7 +117,7 @@ turn/end
 
 循环发送不可变请求，同时保持取消有效，仅对完全冻结的对象复用冻结证据；[agent-loop](../packages/core/agent-loop/README.zh.md) 负责请求构建与取消原因。
 
-失败步骤会[记录缺失的工具结果](../packages/core/agent-loop/README.zh.md#understand-the-implementation)。
+工具批次在调度前预留根结果身份；实时步骤恢复在[记录缺失的工具结果](../packages/core/agent-loop/README.zh.md#understand-the-implementation)时保留这些身份。
 
 详情见[时序图](agent-lifecycle.zh.md)、[工具流水线](tool-execution-pipeline.zh.md)（位于 [`ctx.tools.execute()`](subsystems/tools.zh.md) 背后）和[取消与错误恢复](subsystems/core.zh.md#the-agent-handle)。
 

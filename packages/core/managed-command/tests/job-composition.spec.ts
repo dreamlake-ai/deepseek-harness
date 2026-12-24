@@ -136,6 +136,8 @@ describe('managed Agent root jobs with actual owning JSONL', () => {
     const command = await opened(f)
     while (!f.permits.some(p => p.effect === 'job')) await tick()
     expect(job.runs).toBe(0); expect(f.ctx.jobs.list(f.agent.id)).toEqual([])
+    expect(f.agent.session.snapshotEvents().some(e => e.type === 'managed-command/record'
+      && e.data.op === 'admitted' && e.data.cause.kind === 'operation' && e.data.subject.kind === 'delivery')).toBe(true)
     const permit = f.permits.find(p => p.effect === 'job')!
     expect(f.handle.answerPermit({ ...permit, allow: true })).toBe(true)
     expect(f.handle.answerPermit({ ...permit, allow: true })).toBe(false)
@@ -182,15 +184,24 @@ describe('managed Agent root jobs with actual owning JSONL', () => {
     expect(await command.result).toMatchObject({ state: 'cut' })
   })
 
-  it('stop cancels and joins raw work but stays unresolved when no successor delivery was admitted before stop', async () => {
-    const f = await fixture(), done = Promise.withResolvers<JobOutcome>(), entered = barrier(), cancelled = barrier()
+  it.each(['none', 'zstd'] as const)('stop joins raw work and cuts only the pre-admitted committed result in %s', async (compression) => {
+    const f = await fixture(compression), done = Promise.withResolvers<JobOutcome>(), entered = barrier(), cancelled = barrier()
     await installJob(f, () => { entered.resolve(); return { done: done.promise, cancel() { cancelled.resolve() } } })
     const command = await opened(f); await entered.promise
     const stop = f.handle.stop(parseStopCommandRequest({ ref: f.request.ref, stopId: 'stop', cause: 'user-cancel' }))
     await cancelled.promise; let finished = false; void command.result.then(() => { finished = true }); await tick()
     expect(finished).toBe(false); done.resolve({ status: 'killed' })
-    expect(await stop).toMatchObject({ result: { state: 'unresolved' } })
-    expect(f.agent.session.snapshotEvents().some(e => e.type === 'managed-command/record' && e.data.op === 'cut')).toBe(false)
+    expect(await stop).toMatchObject({ result: { state: 'cut', durable: true, cut: { kind: 'stopped' } } })
+    const rows = f.agent.session.snapshotEvents(), result = rows.find(e => e.type === 'tool/result')
+    if (!result || result.type !== 'tool/result') throw new Error('missing stop result')
+    expect(result.data.message.isError).toBe(true)
+    const delivery = rows.find(e => e.type === 'managed-command/record' && e.data.op === 'admitted' && e.data.cause.kind === 'operation')
+    expect(delivery).toMatchObject({ data: { subject: { messageId: result.data.message.id } } })
+    expect(rows.indexOf(delivery!)).toBeLessThan(rows.findIndex(e => e.type === 'managed-command/record' && e.data.op === 'stopping'))
+    await f.handle.dispose(); await f.owner.dispose()
+    const reopened = await f.ctx.agents.resume({ resumeSessionId: f.agent.id, agentOptions: { provider: 'generated', model: 'fixture' } })
+    onTestFinished(() => reopened.dispose())
+    expect(await createSessionCommandJournal(reopened.agent.session, f.ctx.sessionPersistence)).toMatchObject({ status: 'ready', prior: { state: 'cut' } })
   })
 
   it('a terminal registry projection after throwing cancel cannot release the raw join', async () => {
@@ -239,4 +250,55 @@ describe('managed Agent root jobs with actual owning JSONL', () => {
     expect((await f.ctx.jobs.wait(id, 1000, f.agent.id)).status).toBe('completed')
   })
 
+})
+
+
+it.each(['hold', 'reject', 'late-mutation'] as const)('requires exact final result ACK: %s', async (mode) => {
+  const f = await fixture('none', false), entered = barrier(), release = barrier()
+  const original = f.ctx.sessionPersistence.durableLog.bind(f.ctx.sessionPersistence)
+  let blocked = false
+  vi.spyOn(f.ctx.sessionPersistence, 'durableLog').mockImplementation((session) => {
+    const view = original(session)!
+    return { ...view, async acknowledge() {
+      if (!blocked && session.snapshotEvents().some(e => e.type === 'tool/result')
+        && session.snapshotEvents().filter(e => e.type === 'turn/end').length > 1) {
+        blocked = true; entered.resolve(); await release.promise
+        if (mode === 'reject') throw new Error('generated final result ACK failure')
+        const ack = await view.acknowledge()
+        if (mode === 'late-mutation') session.append('session/end-seed', {})
+        return ack
+      }
+      return view.acknowledge()
+    } }
+  })
+  f.handle = await attachManagedAgentRoot(f.ctx, f.agent, f.options)
+  const job = await installJob(f), command = await opened(f); await job.entered.promise
+  job.done.resolve({ status: 'completed' }); await entered.promise
+  let settled = false; void command.result.then(() => { settled = true }); await tick()
+  expect(settled).toBe(false)
+  expect(f.agent.session.snapshotEvents().some(e => e.type === 'managed-command/record' && e.data.op === 'cut')).toBe(false)
+  release.resolve()
+  expect(await command.result).toMatchObject({ state: mode === 'hold' ? 'cut' : 'unresolved' })
+})
+
+it('duplicate result reservations poison before the tool or job starter', async () => {
+  const f = await fixture(), job = await installJob(f); let duplicate = false
+  f.ctx.on('tools/result-reserved', (r) => {
+    if (duplicate) return
+    duplicate = true; f.ctx.emit('tools/result-reserved', r)
+  })
+  expect(await (await opened(f)).result).toMatchObject({ state: 'unresolved' })
+  expect(job.runs).toBe(0); expect(f.permits.some(p => p.effect === 'job')).toBe(false)
+})
+
+it('an unrelated Session reservation cannot replace the owned result identity', async () => {
+  const f = await fixture(), job = await installJob(f)
+  const other = await f.ctx.agentLoop.create(brandString<SessionId>('unrelated-reservation'), { provider: 'generated', model: 'fixture' })
+  let injected = false
+  f.ctx.on('tools/result-reserved', (r) => {
+    if (injected) return
+    injected = true; f.ctx.emit('tools/result-reserved', { ...r, session: other.session })
+  })
+  const command = await opened(f); await job.entered.promise; job.done.resolve({ status: 'completed' })
+  expect(await command.result).toMatchObject({ state: 'cut' })
 })

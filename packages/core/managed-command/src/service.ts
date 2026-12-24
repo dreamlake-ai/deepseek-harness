@@ -26,12 +26,14 @@ type Fact =
   | { kind: 'start'; seq: SessionSeq; turn: number }
   | { kind: 'claim'; turn: number }
   | { kind: 'tool-start'; seq: SessionSeq; turn: number; callId: string }
+  | { kind: 'reserved'; turn: number; callId: string; callSeq: SessionSeq; messageId: MessageId }
   | { kind: 'tool-end'; turn: number; callId: string; messageId: MessageId }
   | { kind: 'end'; seq: SessionSeq; turn: number; outcome: 'done' | 'failed' | 'stopped' }
 
 interface OwnedJob {
   readonly operation: OperationId
-  readonly call: { seq: SessionSeq; open: boolean; messageId?: MessageId }
+  readonly call: { seq: SessionSeq; open: boolean; reservedId?: MessageId; messageId?: MessageId }
+  readonly delivery: OperationId
   readonly joined: Promise<void>
   execution?: JobExecution
   outcome?: JobOutcome
@@ -81,7 +83,7 @@ export async function attachManagedAgentRoot(
     started: boolean
     ended: boolean
     turn?: { number: number; seq: SessionSeq }
-    calls: Map<string, { seq: SessionSeq; open: boolean; messageId?: MessageId }>
+    calls: Map<string, { seq: SessionSeq; open: boolean; reservedId?: MessageId; messageId?: MessageId }>
     jobs: Set<OwnedJob>
     callCount: number
     outcome: 'done' | 'failed' | 'stopped'
@@ -155,9 +157,15 @@ export async function attachManagedAgentRoot(
           if (!run.turn || run.turn.number !== fact.turn || !run.claimed || run.ended
             || run.calls.get(fact.callId)?.open || run.callCount >= 2048) throw new ManagedAgentError()
           run.calls.set(fact.callId, { seq: fact.seq, open: true }); run.callCount++
+        } else if (fact.kind === 'reserved') {
+          const call = run.calls.get(fact.callId)
+          if (!run.turn || run.turn.number !== fact.turn || !call?.open
+            || call.seq !== fact.callSeq || call.reservedId) throw new ManagedAgentError()
+          call.reservedId = fact.messageId
         } else if (fact.kind === 'tool-end') {
           const call = run.calls.get(fact.callId)
-          if (!run.turn || run.turn.number !== fact.turn || !call?.open) throw new ManagedAgentError()
+          if (!run.turn || run.turn.number !== fact.turn || !call?.open
+            || call.reservedId !== fact.messageId) throw new ManagedAgentError()
           call.open = false; call.messageId = fact.messageId
         } else {
           if (!run.turn || run.turn.number !== fact.turn || !run.claimed || run.ended
@@ -242,12 +250,15 @@ export async function attachManagedAgentRoot(
                 || active !== run || run.turn !== turn || run.calls.get(identity.rootCallId) !== call) throw new ManagedAgentError()
             }
             exact()
-            if (!identity || !turn || !call) throw new ManagedAgentError()
+            if (!identity || !turn || !call?.reservedId) throw new ManagedAgentError()
             const admitted = run.command.admit({ kind: 'tool', sessionId: session.id, turnStartSeq: turn.seq,
               callId: identity.callId, rootCallId: identity.rootCallId }, { kind: 'job', sessionId: session.id, jobId: request.id })
             if (!admitted.admitted) throw new ManagedAgentError()
+            const delivery = run.command.admit({ kind: 'operation', operationId: admitted.operationId },
+              { kind: 'delivery', sessionId: session.id, messageId: call.reservedId })
+            if (!delivery.admitted) throw new ManagedAgentError()
             done = Promise.withResolvers<void>()
-            const work: OwnedJob = { operation: admitted.operationId, call, joined: done.promise }
+            const work: OwnedJob = { operation: admitted.operationId, delivery: delivery.operationId, call, joined: done.promise }
             ownedJob = work; run.jobs.add(work)
             if (!await journal.flush()) throw new ManagedAgentError()
             exact(); if (admissible() !== run) throw new ManagedAgentError()
@@ -282,6 +293,11 @@ export async function attachManagedAgentRoot(
         },
       }
       if (jobs) listeners.push(jobs.attachAdmission(agent, jobAdmission))
+      listeners.push(ctx.on('tools/result-reserved', (reservation) => {
+        if (reservation.agent !== agent || reservation.session !== session) return
+        try { capture({ kind: 'reserved', turn: reservation.turn, callId: reservation.callId,
+          callSeq: reservation.callSeq, messageId: reservation.messageId }) } catch { fail() }
+      }))
       listeners.push(ctx.on('session/event', (subject, event) => {
         if (subject !== session) return
         if (event.type === 'managed-command/record') lastManaged = event
@@ -322,7 +338,7 @@ export async function attachManagedAgentRoot(
         await admit('tool', install, () => {
           if (execution.agent !== agent || ctx.agents.currentInitiator() !== agent
             || execution.callId !== callId || execution.rootCallId !== rootCallId
-            || !rootCall?.open || active?.calls.get(rootCallId) !== rootCall) throw new ManagedAgentError()
+            || !rootCall?.open || !rootCall.reservedId || active?.calls.get(rootCallId) !== rootCall) throw new ManagedAgentError()
         })
       }))
 
@@ -336,20 +352,24 @@ export async function attachManagedAgentRoot(
           current(); emptyInbox(); drain()
           if (poison || !run.inserted || !run.claimed || !run.ended || active !== run
             || [...run.calls.values()].some(call => call.open)) throw new ManagedAgentError()
+          // A publication callback is not a durable receipt. ACK the exact owning
+          // Session after driver/raw joins before settling pre-admitted delivery.
+          if (run.jobs.size) {
+            if (!await journal.flush()) throw new ManagedAgentError()
+            current(); emptyInbox(); drain()
+            if (poison || active !== run) throw new ManagedAgentError()
+          }
           for (const job of run.jobs) {
             if (job.notStarted) {
-              if (!run.command.settle(job.operation, 'not-started')) throw new ManagedAgentError()
+              if (!run.command.settle(job.operation, 'not-started') || !run.command.settle(job.delivery, 'not-started')) throw new ManagedAgentError()
               continue
             }
-            if (!job.outcome || job.call.open || !job.call.messageId) throw new ManagedAgentError()
-            // The exact committed tool-result message succeeds the job before its settlement.
-            const delivery = run.command.admit({ kind: 'operation', operationId: job.operation },
-              { kind: 'delivery', sessionId: session.id, messageId: job.call.messageId })
-            if (!delivery.admitted) throw new ManagedAgentError()
+            if (!job.outcome || job.call.open || !job.call.messageId
+              || job.call.messageId !== job.call.reservedId) throw new ManagedAgentError()
             let result: 'done' | 'failed' | 'stopped' = 'failed'
             if (job.outcome.status === 'completed') result = 'done'
             else if (job.outcome.status === 'killed') result = 'stopped'
-            if (!run.command.settle(job.operation, result) || !run.command.settle(delivery.operationId, 'done')) throw new ManagedAgentError()
+            if (!run.command.settle(job.operation, result) || !run.command.settle(job.delivery, 'done')) throw new ManagedAgentError()
           }
           // No await between the final joined state check and selecting the cut.
           run.command.settle(run.command.promptOperationId, run.outcome)

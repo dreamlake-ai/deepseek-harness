@@ -1,4 +1,7 @@
 /** Tool contribution changes and shared execution policy events. @module */
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { DispatchGuard } from '@deepseek-ai/dsh-llm'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { ToolExecution, ToolDispatchExecution, ToolExecutionResult, PreToolDecision, PostToolDecision } from './contracts.ts'
@@ -6,6 +9,21 @@ import type { ToolsService } from './index.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
+    /**
+     * Observe a logged root call's reserved result identity before policy or dispatch.
+     * Capture synchronously; this notification grants no authority and is not a commit.
+     * Observer failures are contained. Effect owners must check their captured identity
+     * again at final admission; asynchronous observation cannot authorize a starter.
+     * @param reservation - frozen identity with the exact owning Agent, Session and call event.
+     * @mode emit
+     */
+    'tools/result-reserved'(
+      this: Scoped<ToolsService>,
+      reservation: Readonly<
+        { agent: Agent; session: Session; turn: number; step: number; callId: ToolCallId; callSeq: SessionSeq; messageId: MessageId }
+      >,
+    ): undefined
+
     /**
      * Allow, deny, cancel, or ask before dispatch. `next()` delegates to allow;
      * `cancel` selects the canonical pre-dispatch cancellation result, and missing

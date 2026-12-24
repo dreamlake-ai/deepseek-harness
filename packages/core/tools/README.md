@@ -113,6 +113,8 @@ A tool can retain pure `presentCall()` and `presentResult()` methods for Host-lo
 
 The pipeline marks a body invoked only inside the actual starter and retains its promise independently of the guard's return. A guard that throws after startup cancels and joins that body before guard disposal; it never reports that no effect occurred. Cancellation after startup retains `ABORTED`, and other errors retain their existing classification. Post-execution policy still receives the settled result. These checks do not attribute jobs, goals, children or detached work to a managed command.
 
+A logged root call reserves its result message identity before policy or dispatch. `tools/result-reserved` is a synchronous capture-only notification, not authorization or a committed result. The final immutable tool message keeps that ID and is committed in model order. Observers that need effect authority must verify the captured identity at their final admission; asynchronous or throwing observers cannot veto or authorize the call.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
