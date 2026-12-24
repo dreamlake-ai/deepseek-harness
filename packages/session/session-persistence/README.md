@@ -70,6 +70,10 @@ A stored log the current build cannot faithfully interpret is refused with a dir
 
 -----
 
+### Owning-writer acknowledgement
+
+`durableLog(session)` optionally returns encoding and durability operations bound to the exact live Session object and its existing writer. Unsupported backends, missing writers, and foreign Session objects return `undefined`; ordinary `flush()` remains unchanged. `encodedEntry(event)` returns the writer’s exact logical JSONL row including LF. `acknowledge()` captures the last committed event at call time, waits for the owning writer, and returns that same event object plus `liveFromSeq`, the start of its unbroken live-routed range. Later events need another acknowledgement. Closing writers, conflicting sources, interrupted routing, and write failures refuse a receipt. This API does not replay logs or write a second copy.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

@@ -6,6 +6,10 @@
 
 该 seam 是一个[能力 seam](../glossary.zh.md#capability-seam)：一个抽象服务（[dsh-session-persistence](../../packages/session/session-persistence)，`ctx.sessionPersistence`）在现有 `SessionEvent` 上暴露 `create`/`open`/`stat`/`list`——**没有平行的持久化事件类型**——其中 `create` 与 `open` 返回逐会话的 `SessionHandle`（`read`/`append`/`flush`/`close`），它承载全部日志访问与单写者所有权。仓库随产品交付 [dsh-session-persistence-jsonl](../../packages/session/session-persistence-jsonl) 作为其 provider；仓库外 provider 可以实现同一服务约定。见 [session-persistence reference](../../packages/session/session-persistence/README.zh.md)。
 
+## `SessionDurableLog` 与 `SessionDurableAck`
+
+可选的 `durableLog(session)` 视图绑定到确切的实时 Session 对象及其现有写入器。`encodedEntry(event)` 在不发布事件的情况下测量最终逻辑行，包含 LF。`acknowledge()` 捕获调用时最后一个已提交事件，并通过 `through` 返回同一个事件对象；`liveFromSeq` 表示连续实时路由范围的起点。后续事件需要再次调用。不支持的后端、缺失或外来的写入器不提供视图；正在关闭、来源冲突、路由中断或失败的写入器不能返回凭据。JSONL 使用现有的排空、文件同步和撕裂尾部修复流程，最后再次检查归属。它不从通用 flush 结果推断持久性，也不通过第二个写入器回读。
+
 ## `SessionHandle`——通向已存储会话的一条打开通道
 
 每一次日志读写都经由句柄流动，绝不经由按 id 寻址的服务方法：句柄是跨进程写租约把守的唯一入口。读取会返回调用方独占的外层 slice，以及由生产者建立的 event value 别名状态。一种句柄类型同时服务两种访问——在 `read` 句柄上执行修改是运行时的 `SessionReadOnlyError`，而非类型层面的拆分——而进程内单写者所有权使得在已有活跃持有者时第二次 `open(id, 'write')` 以 `SessionAlreadyOwnedError` 拒绝。
@@ -415,6 +419,17 @@ abstract open(id: SessionId, access: SessionAccess, options?: SessionPersistence
 abstract flush(): Promise<void>
 
 /**
+ * Obtain the durability view of the writer that stores this live Session's
+ * published events. The view stays bound to that writer and Session object;
+ * its operations refuse once the writer starts closing. A backend that does
+ * not support acknowledgement inherits this implementation.
+ * @param _session - the live Session object, matched by identity rather than id.
+ * @returns the view, or `undefined` when the backend does not support it or
+ *   no open writer in this service instance is bound to this exact object.
+ */
+durableLog(_session: Session): SessionDurableLog | undefined
+
+/**
  * Observe one stored session without reading its event log or taking
  * ownership.
  *
@@ -438,7 +453,7 @@ abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<S
 abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
 ```
 
-Types: [SessionId](core.zh.md)
+Types: [Session](session.zh.md) · [SessionId](core.zh.md)
 
 Source: [`packages/session/session-persistence/src/index.ts`](../../packages/session/session-persistence/src/index.ts)
 <!-- END GENERATED cordis-surface -->

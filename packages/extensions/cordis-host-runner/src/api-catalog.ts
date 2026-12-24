@@ -4611,6 +4611,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{AggregateError} naming each session whose flush failed; the remaining handles still flush.'],
       },
       {
+        signature: 'durableLog(_session: Session): SessionDurableLog | undefined',
+        description: 'Obtain the durability view of the writer that stores this live Session\'s published events. The view stays bound to that writer and Session object; its operations refuse once the writer starts closing. A backend that does not support acknowledgement inherits this implementation.',
+        parameters: [{ name: '_session', description: 'the live Session object, matched by identity rather than id.' }],
+        returns: 'the view, or `undefined` when the backend does not support it or no open writer in this service instance is bound to this exact object.',
+      },
+      {
         signature: 'abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<SessionPersistenceSnapshot | undefined>',
         description: 'Observe one stored session without reading its event log or taking ownership.\n\nThe snapshot\'s `revision` is an opaque change token comparable only against revisions from the same service instance and session id: equal revisions may be treated as an unchanged log; unequal revisions promise nothing. Write-ownership churn does not change a revision. It exists for derived read-model caches keyed off `stat`/`list`; it plays no part in open, read, or resume.',
         parameters: [{ name: 'id', description: 'the stored session to observe.' }, { name: 'options', description: 'optional cancellation.' }],
@@ -12131,6 +12137,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionDataWriteOptions',
     declaration: 'export interface SessionDataWriteOptions {\n    readonly mode: \'write\';\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'SessionDurableAck',
+    declaration: 'export interface SessionDurableAck {\n    readonly liveFromSeq: SessionSeq;\n    readonly through: SessionEvent;\n}',
+  },
+  {
+    name: 'SessionDurableLog',
+    declaration: 'export interface SessionDurableLog {\n    encodedEntry(event: SessionEvent): Uint8Array;\n    acknowledge(): Promise<SessionDurableAck>;\n}',
   },
   {
     name: 'SessionEndInput',

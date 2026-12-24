@@ -96,6 +96,10 @@ Historical `stat` and `list` revisions require metadata work proportional to the
 
 -----
 
+### Exact live durability receipts
+
+`durableLog(session)` uses the existing single writer, not an independent readback. A view requires that writer to be bound by Session publication or a routed live event. Acknowledgement drains buffered events, waits for file synchronization and any torn-tail repair, and rechecks writer ownership before returning. It certifies only the unbroken live range from the exact Session object, never inherited rows or externally appended replacements. Both `none` and `zstd` use the same logical row bytes; compression does not change the receipt.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

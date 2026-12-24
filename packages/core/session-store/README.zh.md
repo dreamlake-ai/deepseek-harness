@@ -162,6 +162,10 @@ session.deriveMessages()         // the derived model history
 
 -----
 
+### 准备精确的追加
+
+`prepareSessionAppend(session, type, data)` 为非 surface 事件创建带有最终序号和时间戳的快照，不发布事件。返回的信封深度冻结；一次性的 `commit()` 通过常规 Session 路径发布同一个对象。如果另一次追加占用了序号，或 store 归属发生变化，则拒绝候选事件，不重新编号。准备操作既不预留序号，也不表示持久化完成。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 

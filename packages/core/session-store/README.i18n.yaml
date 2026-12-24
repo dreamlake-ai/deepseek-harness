@@ -48,8 +48,11 @@
   en: 656af49b2705f775
   zh: 60471367db2484f2
 /deepseek-ai-dsh-session-store/use-this-package/flush-durable-state:
-  en: 70a7673145c851ad
-  zh: 0dd1667d9518993d
+  en: 4f9c6b412181489c
+  zh: f8a43da906db97d5
+/deepseek-ai-dsh-session-store/use-this-package/preparing-an-exact-append:
+  en: 2f8b0956e4c667fe
+  zh: 67ed0f4b8b9d11be
 /deepseek-ai-dsh-session-store/understand-the-implementation:
   en: ce7e776e9d516bdb
   zh: 59d2751743db7795

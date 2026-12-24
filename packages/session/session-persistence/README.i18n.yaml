@@ -33,8 +33,11 @@
   en: 08b09dce0bcf47c8
   zh: b6c5926d6e440a7b
 /deepseek-ai-dsh-session-persistence/use-this-package/failures-and-recovery:
-  en: 3b536d66137e8f2a
-  zh: e1f0fbbad61f515e
+  en: c642a9ab42f44b2b
+  zh: 6f970d10105ebae2
+/deepseek-ai-dsh-session-persistence/use-this-package/owning-writer-acknowledgement:
+  en: ff98271a181a0d9c
+  zh: 462103927542534d
 /deepseek-ai-dsh-session-persistence/understand-the-implementation:
   en: 9e303bd09a71fef1
   zh: 1f631925081ae101

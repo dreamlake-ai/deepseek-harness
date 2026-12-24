@@ -76,6 +76,28 @@ export class SessionHandleClosedError extends Error {
   }
 }
 
+/** Reasons a writer refuses to encode or acknowledge events for a live Session. */
+export type SessionDurableLogErrorCode =
+  | 'SESSION_DURABLE_LOG_CLOSING'
+  | 'SESSION_DURABLE_LOG_ROUTE_GAP'
+  | 'SESSION_DURABLE_LOG_SOURCE_CONFLICT'
+
+/**
+ * The owning writer cannot attribute durable rows to the live Session that
+ * asked. The refusal makes no statement about which events are stored.
+ */
+export class SessionDurableLogError extends Error {
+  /**
+   * @param sessionId - the Session whose durability was requested.
+   * @param code - stable refusal reason.
+   * @param reason - the same reason as message text.
+   */
+  constructor(readonly sessionId: SessionId, readonly code: SessionDurableLogErrorCode, reason: string) {
+    super(`session "${sessionId}": durability cannot be acknowledged: ${reason}`)
+    this.name = 'SessionDurableLogError'
+  }
+}
+
 /**
  * A backend-resolved, per-Session local artifact path used by observational
  * snapshots and refusal diagnostics. It names a backend target for the Session
