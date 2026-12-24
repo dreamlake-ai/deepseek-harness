@@ -6,6 +6,7 @@ import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { createDetachedSession, unsupportedModel, unsupportedInbox, registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { JobAdmission, JobAdmissionOutcome, JobAdmissionPermit, JobAdmissionRequest, JobOutcome, JobSpec, JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '../src/index.ts'
@@ -26,7 +27,11 @@ async function fixture(maxConcurrentJobsPerOwner = 10) {
   const ctx = new Context()
   await ctx.plugin(PersistedSessionDataService); await ctx.plugin(SessionProjectionRegistry); await ctx.plugin(AgentRegistry)
   const registry = ctx.plugin(LocalJobRegistry, { maxConcurrentJobsPerOwner }); await registry
-  ctx.jobs.attachController('generated')
+  ctx.jobs.attachController('generated', {
+    async enqueue(request) { return ctx.jobs.publishCompletion(request.id, request.owner,
+      { id: request.completionMessageId, role: 'user', content: [], source: { kind: 'user' } }, () => {}) },
+    async close() {},
+  })
   const scope = ctx.plugin(() => {})
   const id = brandString<SessionId>('owner'), session = await createDetachedSession(ctx, { id })
   const agent: Agent = { id, session, ctx: scope.ctx, options: {}, model: unsupportedModel(), inbox: unsupportedInbox(), status: 'idle',
@@ -38,7 +43,12 @@ async function fixture(maxConcurrentJobsPerOwner = 10) {
   const spec: JobSpec = { kind: 'bash', label: 'generated', owner: id,
     run() { runs++; return { done: done.promise, cancel() { cancels++; done.resolve({ status: 'killed' }) } } } }
   const permit: JobAdmissionPermit = { run: start => start(), complete: (outcome) => { outcomes.push(outcome) } }
-  const admission: JobAdmission = { async admit(request) { requests.push(request); entered.resolve(); return permit } }
+  const admission: JobAdmission = {
+    async admit(request) { requests.push(request); entered.resolve(); return permit },
+    refuseCompletion(request) { return { state: 'unresolved', id: request.id, completionMessageId: request.completionMessageId } },
+    async publishCompletion(request) { return { state: 'unresolved', id: request.id, completionMessageId: request.completionMessageId } },
+    trackCollection(request) { return { receipt: Promise.resolve({ state: 'unresolved', id: request.id, completionMessageId: request.completionMessageId }) } },
+  }
   onTestFinished(async () => { done.resolve({ status: 'completed' }); await ctx.fiber.dispose() })
   return { ctx, agent, scope, registry, spec, permit, admission, requests, outcomes, done, entered,
     get runs() { return runs }, get cancels() { return cancels },
@@ -143,10 +153,10 @@ describe('exact-owner job admission', () => {
     f.attach(); await f.ctx.jobs.startAdmitted(f.spec)
     const execution = f.execution(); let joined = false
     const outcome = execution.joined.catch(error => error).then((result) => { joined = true; return result })
-    await f.scope.dispose(); await tick()
-    expect(joined).toBe(false); expect(f.ctx.jobs.list(f.agent.id)).toEqual([])
+    const disposal = f.scope.dispose(); await tick()
+    expect(joined).toBe(false); expect(f.ctx.jobs.list(f.agent.id)[0]?.status).toBe('failed')
     f.done.resolve({ status: 'completed' })
-    expect(await outcome).toMatchObject({ code: 'JOB_START_UNKNOWN' })
+    expect(await outcome).toMatchObject({ code: 'JOB_START_UNKNOWN' }); await disposal
   })
 
   it('a rejected producer or failed output source cannot become a successful raw join', async () => {
@@ -180,8 +190,8 @@ describe('exact-owner job admission', () => {
     f.attach(); await f.ctx.jobs.startAdmitted(f.spec)
     const raw = f.execution().joined.catch(error => error); let joined = false; void raw.then(() => { joined = true })
     f.done.resolve({ status: 'completed' }); await entered.promise
-    await f.scope.dispose(); await tick(); expect(joined).toBe(false)
-    release.resolve(); expect(await raw).toMatchObject({ code: 'JOB_START_UNKNOWN' })
+    const disposal = f.scope.dispose(); await tick(); expect(joined).toBe(false)
+    release.resolve(); expect(await raw).toMatchObject({ code: 'JOB_START_UNKNOWN' }); await disposal
   })
 
   it('a managed initiator cannot omit ownership to use the ordinary path', async () => {
@@ -253,4 +263,98 @@ describe('exact-owner job admission', () => {
     expect(f.runs).toBe(1); expect(f.cancels).toBe(1); await f.execution().joined
   })
 
+})
+
+it('only known ordinary capacity refusal permits fallback; producer entry is unknown', async () => {
+  const f = await fixture(1)
+  f.ctx.jobs.start(f.spec)
+  await expect(f.ctx.jobs.startAdmitted(f.spec)).rejects.toMatchObject({ code: 'JOB_LIMIT_REACHED', ordinaryNoEffect: true })
+  f.done.resolve({ status: 'completed' }); await tick()
+  let effects = 0
+  await expect(f.ctx.jobs.startAdmitted({ ...f.spec, run() { effects++; throw new Error('entered before failure') } }))
+    .rejects.toMatchObject({ code: 'JOB_START_UNKNOWN', ordinaryNoEffect: false })
+  expect(effects).toBe(1)
+})
+
+it('managed capacity refusal never permits foreground fallback', async () => {
+  const f = await fixture(1); f.attach(); await f.ctx.jobs.startAdmitted(f.spec)
+  await expect(f.ctx.jobs.startAdmitted(f.spec)).rejects.toMatchObject({ code: 'JOB_LIMIT_REACHED', ordinaryNoEffect: false })
+})
+
+it('an ordinary controller does not satisfy managed completion admission', async () => {
+  const f = await fixture()
+  // Remove the completion provider with its owning registry; use a fresh registry
+  // whose sole controller deliberately implements only the ordinary handshake.
+  await f.registry.dispose(); await f.ctx.plugin(LocalJobRegistry, {})
+  f.ctx.jobs.attachController('ordinary-only'); f.attach()
+  await expect(f.ctx.jobs.startAdmitted(f.spec)).rejects.toMatchObject({ code: 'JOB_ADMISSION_REFUSED' })
+  expect(f.runs).toBe(0)
+})
+
+function retainedMap(registry: object, key: string): Map<object, object> {
+  const value: unknown = Reflect.get(registry, key)
+  if (!(value instanceof Map)) throw new Error('expected the owning registry map')
+  return value
+}
+
+it('retires completed removed receipts repeatedly, but retains unknown receipts until the owner joins disposal', async () => {
+  const f = await fixture(); f.attach()
+  f.admission.publishCompletion = async request => ({ state: 'durable', id: request.id,
+    completionMessageId: request.completionMessageId, disposition: 'collected', evidenceSeq: SessionSeq(1), throughSeq: SessionSeq(1) })
+  for (let i = 0; i < 5; i++) {
+    const raw = barrier<JobOutcome>()
+    const id = await f.ctx.jobs.startAdmitted({ ...f.spec, run: () => ({ done: raw.promise, cancel: () => raw.resolve({ status: 'killed' }) }) })
+    raw.resolve({ status: 'completed' }); await f.requests.at(-1)!.completion.receipt; await tick()
+    expect(retainedMap(f.ctx.jobs, 'completions').size).toBe(1)
+    f.ctx.jobs.remove(id, f.agent.id)
+    expect(retainedMap(f.ctx.jobs, 'completions').size).toBe(0)
+    expect(() => f.ctx.jobs.get(id, f.agent.id)).toThrow(expect.objectContaining({ code: 'JOB_NOT_FOUND' }))
+  }
+  f.admission.publishCompletion = async request => ({ state: 'unresolved', id: request.id, completionMessageId: request.completionMessageId })
+  const id = await f.ctx.jobs.startAdmitted(f.spec)
+  f.done.resolve({ status: 'completed' }); await f.requests.at(-1)!.completion.receipt; await tick()
+  f.ctx.jobs.remove(id, f.agent.id)
+  expect(retainedMap(f.ctx.jobs, 'completions').size).toBe(1)
+  await f.scope.dispose()
+  expect(retainedMap(f.ctx.jobs, 'completions').size).toBe(0)
+  expect(retainedMap(f.ctx.jobs, 'admissions').size).toBe(0)
+})
+
+it('does not retire a removed managed receipt while its selected controller remains unjoined', async () => {
+  const f = await fixture(), release = barrier(), observed = barrier()
+  // The fixture's controller calls this port; hold its actual receipt return.
+  f.admission.publishCompletion = async (request) => {
+    observed.resolve(); await release.promise
+    return { state: 'durable', id: request.id, completionMessageId: request.completionMessageId,
+      disposition: 'collected', evidenceSeq: SessionSeq(1), throughSeq: SessionSeq(1) }
+  }
+  f.attach(); const id = await f.ctx.jobs.startAdmitted(f.spec)
+  f.done.resolve({ status: 'completed' }); await observed.promise
+  f.ctx.jobs.remove(id, f.agent.id)
+  expect(retainedMap(f.ctx.jobs, 'completions').size).toBe(1)
+  let disposed = false
+  const disposal = f.scope.dispose().then(() => { disposed = true })
+  await tick(); expect(disposed).toBe(false)
+  release.resolve(); await disposal
+  expect(retainedMap(f.ctx.jobs, 'completions').size).toBe(0)
+})
+
+it('releases retained Agent and admission references across repeated owner lifecycles', async () => {
+  const f = await fixture()
+  for (let i = 0; i < 4; i++) {
+    const scope = f.ctx.plugin(() => {}), id = brandString<SessionId>(`retired-owner-${i}`)
+    const session = await createDetachedSession(f.ctx, { id })
+    const agent: Agent = { ...f.agent, id, session, ctx: scope.ctx }
+    const registration = registerTestAgent(f.ctx, agent); await registration
+    f.ctx.jobs.attachAdmission(agent, f.admission)
+    const raw = barrier<JobOutcome>()
+    await f.ctx.jobs.startAdmitted({ ...f.spec, owner: id,
+      run: () => ({ done: raw.promise, cancel: () => raw.resolve({ status: 'killed' }) }) })
+    raw.resolve({ status: 'completed' }); await f.requests.at(-1)!.completion.receipt
+    expect(retainedMap(f.ctx.jobs, 'completions').size).toBe(1)
+    await scope.dispose(); await registration()
+    expect(retainedMap(f.ctx.jobs, 'completions').size).toBe(0)
+    expect(retainedMap(f.ctx.jobs, 'admissions').size).toBe(0)
+    expect(f.ctx.jobs.list(id)).toEqual([])
+  }
 })

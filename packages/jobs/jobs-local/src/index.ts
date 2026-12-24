@@ -15,10 +15,11 @@ import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ScopedLayers, scopeOf } from '@deepseek-ai/dsh-scope'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import { deadline, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { JobError, JobRegistry, type JobId } from '@deepseek-ai/dsh-jobs'
 import type {
+  CompletionReceipt, CompletionTicket, JobCompletionController, JobCompletionRequest,
   JobAdmission, JobAdmissionOutcome, JobAdmissionPermit, JobExecution, JobAppendOptions, JobEvent, JobEvents,
   JobHandle, JobKind, JobOutcome, JobOutputRead, JobOutputSource,
   JobRead, JobRegisteredData, JobSettleCause, JobSettledData, JobSpec, JobStatus, JobToolCall, JobView,
@@ -136,6 +137,18 @@ function waitAborted(): Error {
   return error
 }
 
+interface CompletionEntry {
+  request: JobCompletionRequest
+  admission: OwnerAdmission
+  controller: { port: JobCompletionController; active: boolean }
+  receipts: Set<CompletionReceipt>
+  work: Set<Promise<CompletionReceipt>>
+  scheduled?: Promise<CompletionReceipt>
+  done: ReturnType<typeof Promise.withResolvers<CompletionReceipt>>
+  rawJoined: boolean
+  receipt?: CompletionReceipt
+}
+
 /** True for the three terminal {@link JobStatus} values. */
 function isTerminal(status: JobStatus): boolean {
   return status === 'completed' || status === 'killed' || status === 'failed'
@@ -226,6 +239,9 @@ export class LocalJobRegistry extends JobRegistry {
     }
   }
 
+  private readonly controllers = new Map<symbol, { port: JobCompletionController; active: boolean }>()
+  private readonly completions = new Map<JobId, CompletionEntry>()
+
   start(spec: JobSpec): JobId {
     const owner = this.resolveOwner(spec.owner)
     if (owner && this.admissions.has(owner)) {
@@ -267,10 +283,27 @@ export class LocalJobRegistry extends JobRegistry {
     const owner = this.resolveOwner(spec.owner)
     const entry = owner && this.admissions.get(owner)
     signal?.throwIfAborted()
-    this.preflight(spec, owner)
-    if (!entry) return this.start(spec)
+    try { this.preflight(spec, owner) }
+    catch (error) {
+      if (!entry && error instanceof JobError && (error.code === 'JOB_LIMIT_REACHED' || error.code === 'JOB_CONTROLLER_UNAVAILABLE')) {
+        throw new JobError(error.message, error.code, { cause: error, ordinaryNoEffect: true })
+      }
+      throw error
+    }
+    if (!entry) {
+      try { return this.startJob(spec, owner, this.issueId(spec)).id }
+      catch (error) { throw new JobError('ordinary startup may have taken effect; do not retry', 'JOB_START_UNKNOWN', { cause: error }) }
+    }
     if (!entry.active || !owner) throw new JobError('job admission detached', 'JOB_ADMISSION_REFUSED')
+    const controller = this.completionController(owner)
     const id = this.issueId(spec)
+    const done = Promise.withResolvers<CompletionReceipt>()
+    const request = Object.freeze({ id, owner, completion: Object.freeze({ receipt: done.promise }),
+      completionMessageId: brandString<UserMessage['id']>(randomUUID()),
+      ...spec.toolCall ? { toolCall: Object.freeze({ ...spec.toolCall }) } : {}, ...signal ? { signal } : {} })
+    const completion: CompletionEntry = { request, admission: entry, controller,
+      receipts: new Set(), work: new Set(), done, rawJoined: false }
+    this.completions.set(id, completion)
     this.pending.set(id, owner)
     let permit: JobAdmissionPermit | undefined
     let entered = false, inGate = false, invalid = false
@@ -278,14 +311,13 @@ export class LocalJobRegistry extends JobRegistry {
     let outcome: JobAdmissionOutcome = { state: 'not-started' }
     const check = () => {
       signal?.throwIfAborted()
-      if (!entry.active || this.admissions.get(owner) !== entry || this.resolveOwner(owner.id) !== owner) {
+      if (!controller.active || !entry.active || this.admissions.get(owner) !== entry || this.resolveOwner(owner.id) !== owner) {
         throw new JobError('job owner or admission changed', 'JOB_ADMISSION_REFUSED')
       }
       this.preflight(spec, owner, id)
     }
     try {
-      permit = await entry.port.admit(Object.freeze({ id, owner,
-        ...spec.toolCall ? { toolCall: Object.freeze({ ...spec.toolCall }) } : {}, ...signal ? { signal } : {} }))
+      permit = await entry.port.admit(request)
       check()
       inGate = true
       let result: JobId
@@ -295,7 +327,10 @@ export class LocalJobRegistry extends JobRegistry {
           check(); entered = true
           return this.startJob(spec, owner, id, (work) => {
             execution = work; entry.work.add(work)
-            void work.joined.then(() => { entry.work.delete(work); this.retireAdmission(owner, entry) }, () => { entry.uncertain = true })
+            void work.joined.then(() => {
+              completion.rawJoined = true; entry.work.delete(work)
+              this.retireCompletion(id, completion); this.retireAdmission(owner, entry)
+            }, () => { entry.uncertain = true })
           }).id
         })
       } finally { inGate = false }
@@ -321,12 +356,24 @@ export class LocalJobRegistry extends JobRegistry {
         entry.uncertain = true
         try { execution?.cancel('job completion handoff failed') } catch (_cancelFailure) { /* The raw join remains uncertain. */ }
         throw new JobError('started job accounting handoff failed; do not resend', 'JOB_START_UNKNOWN', { cause: error })
-      } finally { this.pending.delete(id); this.retireAdmission(owner, entry) }
+      } finally {
+        if (!execution) {
+          let receipt: CompletionReceipt
+          try { receipt = entry.port.refuseCompletion(request) }
+          catch { receipt = { state: 'unresolved', id, completionMessageId: request.completionMessageId } }
+          done.resolve(receipt)
+        }
+        this.pending.delete(id)
+        if (!entered) this.completions.delete(id)
+        this.retireAdmission(owner, entry)
+      }
     }
   }
 
   private retireAdmission(owner: Agent, entry: OwnerAdmission): void {
-    if (!entry.active && !entry.uncertain && !entry.work.size && ![...this.pending.values()].includes(owner)
+    if (!entry.active && !entry.uncertain && !entry.work.size
+      && ![...this.completions.values()].some(value => value.admission === entry && (value.work.size || !value.receipt))
+      && ![...this.pending.values()].includes(owner)
       && this.admissions.get(owner) === entry) this.admissions.delete(owner)
   }
 
@@ -493,14 +540,85 @@ export class LocalJobRegistry extends JobRegistry {
     this.drop([job])
   }
 
-  attachController(name: string): () => void {
-    // One token per call keeps duplicate labels independently disposable.
+  attachController(name: string, completion?: JobCompletionController): () => void {
     const token = Symbol(name)
-    return this.layers.effect(
-      this.ctx,
-      layer => layer.controllers.append(token),
-      { label: 'jobs.attachController()' },
-    )
+    const state = completion && { port: completion, active: true }
+    if (state) this.controllers.set(token, state)
+    const remove = this.layers.effect(this.ctx, layer => layer.controllers.append(token), { label: 'jobs.attachController()' })
+    return this.ctx.effect(() => () => {
+      if (state) state.active = false
+      remove()
+      if (!state) return
+      return state.port.close().finally(() => { this.controllers.delete(token) })
+    }, 'jobs.completionController()')
+  }
+
+  private completionController(owner: Agent) {
+    const tokens = new Set([...this.layers.global.controllers.values(),
+      ...this.layers.chainLayers(scopeOf(owner.ctx)).flatMap(layer => [...layer.controllers.values()])])
+    const choices = [...tokens].map(token => this.controllers.get(token)).filter(value => value?.active)
+    if (choices.length !== 1 || !choices[0]) throw new JobError('exactly one joined completion controller is required', 'JOB_ADMISSION_REFUSED')
+    return choices[0]
+  }
+
+  private completion(id: JobId, owner: Agent): CompletionEntry | undefined {
+    const entry = this.completions.get(id)
+    if (entry && (entry.request.owner !== owner)) {
+      throw new JobError('completion owner changed', 'JOB_ADMISSION_REFUSED')
+    }
+    if (!entry) this.expect(id, owner.id)
+    return entry
+  }
+
+  private retainReceipt(entry: CompletionEntry, pending: Promise<CompletionReceipt>): Promise<CompletionReceipt> {
+    const joined = pending.then((receipt) => { entry.receipts.add(receipt); return receipt }, () => {
+      entry.admission.uncertain = true
+      const receipt = entry.admission.port.refuseCompletion(entry.request)
+      entry.receipts.add(receipt); return receipt
+    })
+    entry.work.add(joined)
+    void joined.then(() => { entry.work.delete(joined); this.retireCompletion(entry.request.id, entry) })
+    return joined
+  }
+
+  override publishCompletion(id: JobId, owner: Agent, message: UserMessage,
+    publish: (canonicalMessage: UserMessage) => void): Promise<CompletionReceipt> {
+    const entry = this.completion(id, owner)
+    if (!entry) {
+      publish(message)
+      return Promise.resolve({ state: 'ordinary', id, completionMessageId: message.id, disposition: 'published' })
+    }
+    return this.retainReceipt(entry, entry.admission.port.publishCompletion(entry.request, message, publish))
+  }
+
+  override trackCollection(id: JobId, owner: Agent, toolCall: Readonly<JobToolCall>): CompletionTicket {
+    const entry = this.completion(id, owner)
+    if (!entry) return { receipt: Promise.resolve({ state: 'ordinary', id,
+      completionMessageId: brandString<UserMessage['id']>(randomUUID()), disposition: 'suppressed' }) }
+    const ticket = entry.admission.port.trackCollection(entry.request, Object.freeze({ ...toolCall }))
+    return Object.freeze({ receipt: this.retainReceipt(entry, ticket.receipt) })
+  }
+
+  private scheduleCompletion(job: TrackedJob, cause: JobSettleCause) {
+    const entry = this.completions.get(job.id)
+    if (!entry || entry.scheduled) return
+    try {
+      const pending = entry.controller.port.enqueue(Object.freeze({ ...entry.request, job: this.view(job), cause }))
+      entry.scheduled = pending.then((receipt) => {
+        if (!entry.receipts.has(receipt)) throw new JobError('controller returned an unowned completion receipt', 'JOB_ADMISSION_REFUSED')
+        return receipt
+      }).catch(() => {
+        entry.admission.uncertain = true
+        return entry.admission.port.refuseCompletion(entry.request)
+      })
+    } catch {
+      entry.admission.uncertain = true
+      entry.scheduled = Promise.resolve(entry.admission.port.refuseCompletion(entry.request))
+    }
+    void entry.scheduled.then((receipt) => {
+      entry.receipt = receipt; entry.done.resolve(receipt)
+      this.retireCompletion(entry.request.id, entry); this.retireAdmission(entry.request.owner, entry.admission)
+    })
   }
 
   /**
@@ -783,7 +901,9 @@ export class LocalJobRegistry extends JobRegistry {
     job.waitResolvers.clear()
     for (const resolveWait of waitResolvers) resolveWait()
     job.markSettled()
-    this.emit({ type: 'settled', job: this.view(job), cause, awaited: waitResolvers.length > 0 }, job.owner)
+    this.scheduleCompletion(job, cause)
+    this.emit({ type: 'settled', job: this.view(job), cause, awaited: waitResolvers.length > 0,
+      ...this.completions.has(job.id) ? { completion: 'managed' as const } : {} }, job.owner)
     // The ring's stream ends with settlement; the signal follows the committed
     // settlement so an observer that wakes on it reads the terminal state.
     this.emitOutput(job)
@@ -809,7 +929,12 @@ export class LocalJobRegistry extends JobRegistry {
     const owned = [...this.store.values()].filter(job => job.owner === owner)
     this.cancelForTeardown(owned, 'owner disposed')
     await Promise.all(owned.map(job => job.settled))
+    await Promise.all([...this.admissions.get(owner)?.work ?? []].map(work => work.joined.catch(() => {})))
+    await Promise.all([...this.completions.values()].filter(entry => entry.request.owner === owner)
+      .flatMap(entry => [...entry.work, ...entry.scheduled ? [entry.scheduled] : []]))
     this.drop(owned)
+    for (const [id, entry] of this.completions) if (entry.request.owner === owner) this.completions.delete(id)
+    this.admissions.delete(owner)
   }
 
   /** Drop settled records and announce each removal, the one visible-set change no per-job record carries. */
@@ -817,6 +942,15 @@ export class LocalJobRegistry extends JobRegistry {
     for (const job of jobs) {
       this.store.delete(job.id)
       this.emit({ type: 'removed', job: this.view(job) }, job.owner)
+      const entry = this.completions.get(job.id)
+      if (entry) this.retireCompletion(job.id, entry)
+    }
+  }
+
+  private retireCompletion(id: JobId, entry: CompletionEntry): void {
+    if (!this.store.has(id) && !this.pending.has(id) && entry.rawJoined && !entry.work.size
+      && entry.receipt?.state === 'durable') {
+      this.completions.delete(id); this.retireAdmission(entry.request.owner, entry.admission)
     }
   }
 
@@ -834,7 +968,11 @@ export class LocalJobRegistry extends JobRegistry {
     // stream registers from its own context — is still reachable here.
     // Without the removals it keeps the rows it last received after a
     // registry reload.
+    await Promise.all([...this.admissions.values()].flatMap(entry => [...entry.work].map(work => work.joined.catch(() => {}))))
+    await Promise.all([...this.controllers.values()].map((state) => { state.active = false; return state.port.close() }))
+    await Promise.all([...this.completions.values()].flatMap(entry => [...entry.work, ...entry.scheduled ? [entry.scheduled] : []]))
     this.drop(all)
+    this.completions.clear(); this.admissions.clear(); this.controllers.clear()
     // Detach cross-fiber owner effects after the shared store is quiescent.
     const ownerCleanups = [...this.ownerCleanups.values()]
     this.ownerCleanups.clear()

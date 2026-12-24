@@ -35,15 +35,18 @@ export type JobErrorCode = typeof JOB_ERROR_CODES[number]
 /** Background-job failure carrying a stable {@link JobErrorCode}. */
 export class JobError extends HarnessError {
   override readonly code: JobErrorCode
+  /** Only registry-classified ordinary preflight refusal permits foreground fallback. */
+  readonly ordinaryNoEffect: boolean
 
   /**
    * @param message - names the job operation and the safe next step.
    * @param code - the failure class consumers route on.
    * @param options - standard `cause` chaining.
    */
-  constructor(message: string, code: JobErrorCode, options?: ErrorOptions) {
+  constructor(message: string, code: JobErrorCode, options?: ErrorOptions & { ordinaryNoEffect?: boolean }) {
     super(message, code, options)
     this.name = 'JobError'
     this.code = code
+    this.ordinaryNoEffect = options?.ordinaryNoEffect === true
   }
 }

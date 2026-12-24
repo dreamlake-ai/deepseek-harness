@@ -3137,6 +3137,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the issued job id after admission and registration.',
       },
       {
+        signature: 'publishCompletion(id: JobId, owner: Agent, message: UserMessage, publish: (canonicalMessage: UserMessage) => void): Promise<CompletionReceipt>',
+        description: 'Publish a retained completion through its exact original admission owner.',
+        parameters: [{ name: 'id', description: 'registry-issued job identity.' }, { name: 'owner', description: 'original Agent object.' }, { name: 'message', description: 'input with the preissued completion identity.' }, { name: 'publish', description: 'synchronous insertion of the supplied immutable message.' }],
+        returns: 'retained publication receipt, never model-consumption evidence.',
+      },
+      {
+        signature: 'trackCollection(id: JobId, owner: Agent, toolCall: Readonly<JobToolCall>): CompletionTicket',
+        description: 'Register collection without waiting for the current tool to publish its result.',
+        parameters: [{ name: 'id', description: 'registry-issued job identity.' }, { name: 'owner', description: 'original Agent object.' }, { name: 'toolCall', description: 'actual current root tool call.' }],
+        returns: 'a ticket joined by the registry, not by the tool body.',
+      },
+      {
         signature: 'abstract list(caller?: SessionId): JobView[]',
         description: 'List caller-owned and unowned jobs in registration order.',
         parameters: [{ name: 'caller', description: 'reading session; omission sees only unowned jobs.' }],
@@ -3178,9 +3190,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'id', description: 'settled job to drop.' }, { name: 'caller', description: 'removing session checked against the owner.' }],
       },
       {
-        signature: 'abstract attachController(name: string): () => void',
+        signature: 'abstract attachController(name: string, completion?: JobCompletionController): () => void',
         description: 'Attach an effect-scoped controller that can read and stop jobs. It serves the owners its registering context\'s scope covers, and start refuses an owner no attached controller serves.',
-        parameters: [{ name: 'name', description: 'diagnostic label; duplicate names remain independent.' }],
+        parameters: [{ name: 'name', description: 'diagnostic label; duplicate names remain independent.' }, { name: 'completion', description: 'optional joined completion port required for managed owners.' }],
         returns: 'disposer that detaches this controller.',
       },
     ],
@@ -8263,6 +8275,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type CompactionTrigger = \'pressure\' | \'context-overflow\';',
   },
   {
+    name: 'CompletionReceipt',
+    declaration: 'export type CompletionReceipt = {\n    readonly state: \'durable\';\n    readonly id: JobId;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n    readonly disposition: \'published\' | \'collected\' | \'canceled\';\n    readonly evidenceSeq: import(\'@deepseek-ai/dsh-session\').SessionSeq;\n    readonly throughSeq: import(\'@deepseek-ai/dsh-session\').SessionSeq;\n} | {\n    readonly state: \'ordinary\';\n    readonly id: JobId;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n    readonly disposition: \'published\' | \'suppressed\';\n} | {\n    readonly state: \'unresolved\';\n    readonly id: JobId;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n};',
+  },
+  {
+    name: 'CompletionTicket',
+    declaration: 'export interface CompletionTicket {\n    readonly receipt: Promise<CompletionReceipt>;\n}',
+  },
+  {
     name: 'CompositionRowEnablement',
     declaration: 'export type CompositionRowEnablement = boolean | \'conditional\';',
   },
@@ -10276,7 +10296,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'JobAdmission',
-    declaration: 'export interface JobAdmission {\n    admit(request: JobAdmissionRequest): Promise<JobAdmissionPermit>;\n}',
+    declaration: 'export interface JobAdmission {\n    admit(request: JobAdmissionRequest): Promise<JobAdmissionPermit>;\n    refuseCompletion(request: JobCompletionRequest): CompletionReceipt;\n    publishCompletion(request: JobCompletionRequest, message: import(\'@deepseek-ai/dsh-session\').UserMessage, publish: (canonicalMessage: import(\'@deepseek-ai/dsh-session\').UserMessage) => void): Promise<CompletionReceipt>;\n    trackCollection(request: JobCompletionRequest, toolCall: Readonly<JobToolCall>): CompletionTicket;\n}',
   },
   {
     name: 'JobAdmissionOutcome',
@@ -10288,7 +10308,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'JobAdmissionRequest',
-    declaration: 'export interface JobAdmissionRequest {\n    readonly id: JobId;\n    readonly owner: import(\'@deepseek-ai/dsh-agent\').Agent;\n    readonly toolCall?: Readonly<JobToolCall>;\n    readonly signal?: AbortSignal;\n}',
+    declaration: 'export interface JobAdmissionRequest {\n    readonly id: JobId;\n    readonly owner: import(\'@deepseek-ai/dsh-agent\').Agent;\n    readonly toolCall?: Readonly<JobToolCall>;\n    readonly signal?: AbortSignal;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n    readonly completion: CompletionTicket;\n}',
   },
   {
     name: 'JobAppendOptions',
@@ -10303,8 +10323,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface JobChunk {\n    readonly at: number;\n    readonly text: string;\n    readonly channel?: JobChannel;\n    readonly gapBefore?: true;\n}',
   },
   {
+    name: 'JobCompletionController',
+    declaration: 'export interface JobCompletionController {\n    enqueue(request: JobCompletionRequest & {\n        readonly job: JobView;\n        readonly cause: JobSettleCause;\n    }): Promise<CompletionReceipt>;\n    close(): Promise<void>;\n}',
+  },
+  {
+    name: 'JobCompletionRequest',
+    declaration: 'export interface JobCompletionRequest {\n    readonly id: JobId;\n    readonly owner: import(\'@deepseek-ai/dsh-agent\').Agent;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n}',
+  },
+  {
     name: 'JobEvent',
-    declaration: 'export type JobEvent = {\n    readonly type: \'registered\' | \'progress\' | \'stopping\' | \'removed\';\n    readonly job: JobView;\n} | {\n    readonly type: \'settled\';\n    readonly job: JobView;\n    readonly cause: JobSettleCause;\n    readonly awaited: boolean;\n} | {\n    readonly type: \'output\';\n    readonly id: JobId;\n    readonly owner?: SessionId;\n    readonly total: number;\n};',
+    declaration: 'export type JobEvent = {\n    readonly type: \'registered\' | \'progress\' | \'stopping\' | \'removed\';\n    readonly job: JobView;\n} | {\n    readonly type: \'settled\';\n    readonly job: JobView;\n    readonly cause: JobSettleCause;\n    readonly awaited: boolean;\n    readonly completion?: \'managed\';\n} | {\n    readonly type: \'output\';\n    readonly id: JobId;\n    readonly owner?: SessionId;\n    readonly total: number;\n};',
   },
   {
     name: 'JobEventFilter',

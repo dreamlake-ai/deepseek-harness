@@ -275,6 +275,8 @@ export type JobEvent =
      * aborted before the settlement does not count.
      */
     readonly awaited: boolean
+    /** Managed completion belongs exclusively to the retained joined controller, including refusal. */
+    readonly completion?: 'managed'
   }
   | {
     readonly type: 'output'
@@ -319,6 +321,10 @@ export interface JobAdmissionRequest {
   readonly owner: import('@deepseek-ai/dsh-agent').Agent
   readonly toolCall?: Readonly<JobToolCall>
   readonly signal?: AbortSignal
+  /** Preissued completion input, retained before producer admission. */
+  readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id']
+  /** Registry-owned controller join; admission and tool bodies must not await it. */
+  readonly completion: CompletionTicket
 }
 
 /** Actual resource lifetime, independent of forced terminal registry projections. */
@@ -348,4 +354,51 @@ export interface JobAdmissionPermit {
 export interface JobAdmission {
   /** Obtain durable authority before returning a one-use synchronous starter gate. */
   admit(request: JobAdmissionRequest): Promise<JobAdmissionPermit>
+  /** Close admission on controller failure; retain unresolved evidence without appending or dispatching. */
+  refuseCompletion(request: JobCompletionRequest): CompletionReceipt
+  /** Publish the immutable preissued input at most once after current durable authority. */
+  publishCompletion(request: JobCompletionRequest, message: import('@deepseek-ai/dsh-session').UserMessage,
+    publish: (canonicalMessage: import('@deepseek-ai/dsh-session').UserMessage) => void): Promise<CompletionReceipt>
+  /** Register exact collector identity without awaiting the tool's future result. */
+  trackCollection(request: JobCompletionRequest, toolCall: Readonly<JobToolCall>): CompletionTicket
+}
+
+/** Exact retained owner and preissued completion identity. */
+export interface JobCompletionRequest {
+  readonly id: JobId
+  readonly owner: import('@deepseek-ai/dsh-agent').Agent
+  readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id']
+}
+
+/** Owning publication/accounting evidence; never a claim of model consumption. */
+export type CompletionReceipt =
+  | { readonly state: 'durable'
+    readonly id: JobId
+    readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id']
+    readonly disposition: 'published' | 'collected' | 'canceled'
+    readonly evidenceSeq: import('@deepseek-ai/dsh-session').SessionSeq
+    readonly throughSeq: import('@deepseek-ai/dsh-session').SessionSeq }
+  | { readonly state: 'ordinary'
+    readonly id: JobId
+    readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id']
+    readonly disposition: 'published' | 'suppressed' }
+  | { readonly state: 'unresolved'
+    readonly id: JobId
+    readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id'] }
+
+/**
+ * Nonblocking collection or controller-join registration. Tool bodies must not
+ * await their own result; admission callers join the controller ticket only
+ * after raw work and its decision, including exact retained receipt validation.
+ */
+export interface CompletionTicket {
+  readonly receipt: Promise<CompletionReceipt>
+}
+
+/** Direct joined controller port, separate from contained event observers. */
+export interface JobCompletionController {
+  /** Capture a completion synchronously and return its independently joined decision. */
+  enqueue(request: JobCompletionRequest & { readonly job: JobView; readonly cause: JobSettleCause }): Promise<CompletionReceipt>
+  /** Close admission and join every captured completion. */
+  close(): Promise<void>
 }

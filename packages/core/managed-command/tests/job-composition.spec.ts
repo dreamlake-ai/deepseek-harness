@@ -6,6 +6,7 @@ import type { GenerateOptions, StreamChunk, ToolCallId } from '@deepseek-ai/dsh-
 import { buildSessionHeader, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
+import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import { JobRegistry, type JobSpec, type JobOutcome } from '@deepseek-ai/dsh-jobs'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -49,7 +50,7 @@ async function fixture(compression: 'none' | 'zstd' = 'none', attach = true) {
   await ctx.plugin(Jsonl, { root, compression })
   await ctx.plugin(AgentLoop, {})
   const jobsFiber = await ctx.plugin(LocalJobRegistry, {})
-  ctx.jobs.attachController('generated foreground collector')
+  await ctx.plugin(ToolJobs, {})
   ctx.llm.registerAdapter(['generated'], adapter)
   const id = brandString<SessionId>('foreground-root')
   const initial = await ctx.sessionPersistence.create(buildSessionHeader(id))
@@ -101,6 +102,7 @@ async function installJob(f: Awaited<ReturnType<typeof fixture>>, run?: JobSpec[
         }) }, exec.signal)
       if (!collect) return 'tool returned without waiting for resources'
       await f.ctx.jobs.wait(id, 10000, f.agent.id, exec.signal)
+      f.ctx.jobs.trackCollection(id, f.agent, { callId: exec.callId, rootCallId: exec.rootCallId })
       return f.ctx.jobs.read(id, f.agent.id).result ?? 'joined result without text'
     } }))
   f.adapter.body = async function* (_options, call) { yield* call === 1 ? tool : text }
@@ -114,7 +116,7 @@ describe('managed Agent root jobs with actual owning JSONL', () => {
     const f = await fixture(compression), job = await installJob(f)
     const command = await opened(f); await job.entered.promise
     job.done.resolve({ status: 'completed', result: 'generated job result' })
-    expect(await command.result).toMatchObject({ state: 'cut', durable: true, cut: { operations: 3 } })
+    expect(await command.result).toMatchObject({ state: 'cut', durable: true, cut: { operations: 4 } })
     expect(f.permits.map(p => p.effect)).toEqual(['model', 'tool', 'job', 'model'])
     const rows = f.agent.session.snapshotEvents(), result = rows.find(e => e.type === 'tool/result')
     if (!result || result.type !== 'tool/result') throw new Error('missing actual result')
@@ -128,7 +130,7 @@ describe('managed Agent root jobs with actual owning JSONL', () => {
     const owner = await f.ctx.agents.resume({ resumeSessionId: f.agent.id, agentOptions: { provider: 'generated', model: 'fixture' } })
     onTestFinished(() => owner.dispose())
     const recovery = await createSessionCommandJournal(owner.agent.session, f.ctx.sessionPersistence)
-    expect(recovery).toMatchObject({ status: 'ready', prior: { state: 'cut', cut: { operations: 3 } } })
+    expect(recovery).toMatchObject({ status: 'ready', prior: { state: 'cut', cut: { operations: 4 } } })
   })
 
   it('withholds the job starter until its separate exact permit is answered', async () => {
@@ -209,10 +211,10 @@ describe('managed Agent root jobs with actual owning JSONL', () => {
     await installJob(f, () => { entered.resolve(); return { done: done.promise, cancel() { throw new Error('cannot stop raw work') } } }, false)
     const command = await opened(f); await entered.promise; await f.agent.whenIdle()
     // Actual provider teardown force-fails the projection; it does not join raw work.
-    await f.jobsFiber.dispose()
+    const disposal = f.jobsFiber.dispose()
     let finished = false; void command.result.then(() => { finished = true }); await tick(); expect(finished).toBe(false)
     done.resolve({ status: 'completed' })
-    expect(await command.result).toMatchObject({ state: 'unresolved' })
+    expect(await command.result).toMatchObject({ state: 'unresolved' }); await disposal
   })
 
   it('a starter that effects then throws remains unknown, not a zero-effect completion', async () => {

@@ -12,13 +12,17 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { JobError } from './error.ts'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import { installJobArchiveAdmission } from './archive-admission.ts'
-import type { JobAdmission, JobEvents, JobId, JobOutputRead, JobRead, JobSpec, JobView } from './types.ts'
+import type { CompletionReceipt, CompletionTicket, JobCompletionController, JobToolCall, JobAdmission, JobEvents, JobId, JobOutputRead, JobRead, JobSpec, JobView } from './types.ts'
 
 export { JobId } from './brand.ts'
 export { JOB_ERROR_CODES, JobError, type JobErrorCode } from './error.ts'
 export type {
+  CompletionReceipt,
+  CompletionTicket,
+  JobCompletionRequest,
+  JobCompletionController,
   JobAdmission,
   JobAdmissionRequest,
   JobAdmissionPermit,
@@ -145,6 +149,32 @@ export abstract class JobRegistry extends Service {
   }
 
   /**
+   * Publish a retained completion through its exact original admission owner.
+   * @param id - registry-issued job identity.
+   * @param owner - original Agent object.
+   * @param message - input with the preissued completion identity.
+   * @param publish - synchronous insertion of the supplied immutable message.
+   * @returns retained publication receipt, never model-consumption evidence.
+   */
+  publishCompletion(id: JobId, owner: Agent, message: UserMessage,
+    publish: (canonicalMessage: UserMessage) => void): Promise<CompletionReceipt> {
+    void id; void owner; void message; void publish
+    return Promise.reject(new JobError('completion admission is unsupported', 'JOB_ADMISSION_UNAVAILABLE'))
+  }
+
+  /**
+   * Register collection without waiting for the current tool to publish its result.
+   * @param id - registry-issued job identity.
+   * @param owner - original Agent object.
+   * @param toolCall - actual current root tool call.
+   * @returns a ticket joined by the registry, not by the tool body.
+   */
+  trackCollection(id: JobId, owner: Agent, toolCall: Readonly<JobToolCall>): CompletionTicket {
+    void id; void owner; void toolCall
+    throw new JobError('completion admission is unsupported', 'JOB_ADMISSION_UNAVAILABLE')
+  }
+
+  /**
    * List caller-owned and unowned jobs in registration order.
    * @param caller - reading session; omission sees only unowned jobs.
    * @returns fresh projections.
@@ -222,9 +252,10 @@ export abstract class JobRegistry extends Service {
    * owners its registering context's scope covers, and {@link start} refuses an
    * owner no attached controller serves.
    * @param name - diagnostic label; duplicate names remain independent.
+   * @param completion - optional joined completion port required for managed owners.
    * @returns disposer that detaches this controller.
    */
-  abstract attachController(name: string): () => void
+  abstract attachController(name: string, completion?: JobCompletionController): () => void
 }
 
 export default JobRegistry
