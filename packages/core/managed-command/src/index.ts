@@ -58,6 +58,7 @@ import type {
 } from './types.ts'
 
 export type * from './types.ts'
+export { attachManagedAgentRoot, ManagedAgentError } from './service.ts'
 export { createSessionCommandJournal, ManagedCommandJournalError } from './journal.ts'
 
 /** Fixed version 1 safety ceilings for one command; exceeding one makes the command unresolved. */
@@ -224,15 +225,23 @@ export function recoverPriorCommand(records: Iterable<ManagedCommandRecord>): Pr
 export function createPriorCommandRecovery(): PriorCommandRecovery {
   let prior: PriorCommandState = { state: 'none' }
   let active: {
-    ref: CommandRef; messageId: MessageId; operations: Set<OperationId>; seenOperations: Set<OperationId>
-    turns: Map<string, TurnStart & { endSeq?: SessionSeq }>; records: number; stopping: boolean
+    ref: CommandRef
+    messageId: MessageId
+    operations: Set<OperationId>
+    seenOperations: Set<OperationId>
+    turns: Map<string, TurnStart & { endSeq?: SessionSeq }>
+    records: number
+    stopping: boolean
   } | undefined
   let finished = false
   function accept(record: ManagedCommandRecord): { readonly done: boolean } {
     if (finished) throw new Error('managed-command recovery is finished')
     if (prior.state === 'unresolved') return { done: true }
     if (record.op === 'opened' && active === undefined) {
-      active = { ref: record.ref, messageId: record.messageId, operations: new Set(), seenOperations: new Set(), turns: new Map(), records: 1, stopping: false }
+      active = {
+        ref: record.ref, messageId: record.messageId, operations: new Set(), seenOperations: new Set(),
+        turns: new Map(), records: 1, stopping: false,
+      }
       return { done: false }
     }
     if (active === undefined || record.op === 'opened' || !sameRef(active.ref, record.ref)) {
@@ -297,12 +306,12 @@ export function createPriorCommandRecovery(): PriorCommandRecovery {
           && active.seenOperations.size === record.operations
           && record.kind === (active.stopping ? 'stopped' : 'quiescent')
           && record.turns.length === turns.length && turns.every((turn, i) => {
-            const retained = record.turns[i]
-            return turn.endSeq !== undefined && retained !== undefined
+          const retained = record.turns[i]
+          return turn.endSeq !== undefined && retained !== undefined
               && turn.sessionId === retained.sessionId && turn.startSeq === retained.startSeq
               && turn.messageId === retained.messageId && turn.operationId === retained.operationId
               && turn.endSeq === retained.endSeq
-          })
+        })
         if (!consistent) break
         const { ref, op: _op, ...cut } = record
         prior = { state: 'cut', ref, cut }

@@ -33,3 +33,19 @@ description: "面向运行时集成者的有界受管命令记账、许可与因
 适配器使用所属写入器的原始字节与同一个增量归约器。只有耗尽且未变化的扫描才能返回 ready；未解决前缀会返回并等待迭代器关闭，不扫描其尾部。`encodedBytes` 准备一个不可变事件，随后 `append` 仅消耗该确切候选一次。重复测量、传入另一记录，或序号及挂接关系变化都会拒绝，不追加受管记录。只有同一个写入器确认确切的已捕获末尾且 Session 未变化时，`flush` 才成功。待定或失败证据不能确认切点。取消适用于恢复及后续日志操作。
 
 仅此根 Session 参与。外部 Session 引用与子激活均被拒绝；分叉祖先关系本身不会纳入子写入器。适配器假设现有写入器及租约遵守协作式所有权，最终检查后仍有有限竞争窗口。切点确认的是被跟踪的根操作，而非未跟踪生产者、分离后代、整个运行时静止，或释放仍有未跟踪工作的写入器之权限。公共命令端点及生产者接纳必须在副作用之前满足这些额外义务。
+
+## Attach a foreground Agent
+
+`await attachManagedAgentRoot(ctx, agent, { clock, authority, assertCurrent, signal })` 在正常完整恢复并公布 writer 后，绑定准确注册的根 Agent 和 Session。绑定通过 `runMaintenance` 独占真正的空闲阶段；Agent 忙碌、收件箱非空、writer 缺失或历史未解决都会拒绝。可信宿主提供同步 `assertCurrent` 检查和许可授权方，两者都没有默认值。恢复期间取消会等待 reader 退出。绑定后，取消信号关闭准入并停止已拥有的效果；独立的 journal 信号仍可用于记账，直到 disposal 完成所有等待。
+
+用准确的起始消息 ID 和截止时间调用 `handle.open(request, message)`。句柄在投递前复制并冻结消息；重复或冲突请求绝不重新投递。它只暴露命令引用和已等待完成的结果，不暴露原始 ledger 准入或结算能力。`answerPermit` 接受准确的一次性答复；`stop` 必须指定完整命令引用。`observe` 要求当前所有权。释放 Agent 或宿主前必须等待 `dispose()`：它关闭准入，等待重叠的 open、真实 Agent driver、取消和 guard disposer，再移除监听器。永不结束的协作回调会阻止等待完成；超时不会丢弃其所有权。
+
+每次托管模型或工具准入，都要求当前 Agent、Session、发起 Agent、已归因的起始 turn，以及申请许可前的准确 owning durability acknowledgement。工具还要求存在开放的根 `tool/call` 身份；嵌套调度继承该根调用。最后的同步 starter 重新检查这些身份和权限，消耗许可，并原样返回效果结果。非托管 Agent 保持普通行为。在此专用宿主中，无 Agent 的调用因缺乏根归因而拒绝。
+
+发布监听器只复制不可变事实，从不在 Session 发布期间追加 ledger。FIFO 最多容纳 8,192 个排队事实和 4 MiB 的排队编码事实；每条命令还最多接受 2,048 次根工具调用发布。超限或无法解释的输入会使绑定永久不可继续并取消效果，而不是把会被容纳的监听器异常当作否决机制。结算前排空事实并核对 driver、disposer 和 inbox；两次 cut acknowledgement 都重新检查当前权限。acknowledgement 期间发生并发变化会拒绝，而不会静默重试准入。
+
+### Known limitations
+
+此绑定只组合前台模型和工具调度。生成测试使用真实恢复的 Agent，以及无压缩和 zstd owning 文件，不安装 job、goal 或 child producer。生产宿主在宣布通用托管命令可用前，必须接入这些 producer；删除工具不能代替接入。没有公共 controller 或 runtime profile 安装此绑定。它不构成已安装运行时的资格验证，也不保证后代进程隔离。
+
+cut 证明已跟踪工作结束，包括失败或停止的工作；它不是回答成功或无效果凭证。提示已投递或效果 starter 已进入之后的失败，仍可能已产生效果。若停止的 turn 尚未完成持久归因，会保守地保持未解决。不可继续的绑定不能打开后继命令。再次绑定需要正常关闭并恢复，不能扫描已写入实时事件的前缀。现有 writer 依赖协作所有权；最终同步检查仍有有限竞争窗口，无法约束恶意进程内插件或未跟踪的分离工作。

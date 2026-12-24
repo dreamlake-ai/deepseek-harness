@@ -20,3 +20,9 @@
 /deepseek-ai-dsh-managed-command/create-the-root-journal:
   en: 6f11187937857e33
   zh: f28115ad7b0fea5a
+/deepseek-ai-dsh-managed-command/attach-a-foreground-agent:
+  en: c7dd12dcfda11236
+  zh: aab63b5de38f279a
+/deepseek-ai-dsh-managed-command/attach-a-foreground-agent/known-limitations:
+  en: dc688db85595fb88
+  zh: bb5313a70331e6d5

@@ -309,3 +309,29 @@ declare module '@deepseek-ai/dsh-session/types' {
 export type SessionCommandJournalRecovery =
   | { readonly status: 'ready'; readonly prior: Exclude<PriorCommandState, { state: 'unresolved' }>; readonly journal: CommandJournal }
   | { readonly status: 'unresolved'; readonly prior: Extract<PriorCommandState, { state: 'unresolved' }> }
+
+/** Trusted in-process authority for one foreground-only Agent attachment. */
+export interface ManagedAgentOptions {
+  readonly clock: CommandClock
+  readonly authority: PermitAuthority
+  /** Synchronous current host/owner fence, repeated after awaits and before dispatch. */
+  readonly assertCurrent: () => void
+  /** Attachment cancellation; accounting retains its separate lifecycle signal until joined disposal. */
+  readonly signal?: AbortSignal
+}
+
+/** Foreground command handle; it cannot admit or settle raw ledger operations. */
+export interface ManagedAgentHandle {
+  /** Capture and deliver exactly one immutable opening message from true idle. */
+  open(request: OpenCommandRequest, message: import('@deepseek-ai/dsh-session').UserMessage): Promise<
+    | { readonly opened: true; readonly command: { readonly ref: CommandRef; readonly result: Promise<CommandResult> } }
+    | { readonly opened: false; readonly code: OpenRefusal }>
+  /** Supply one exact external permit decision; never creates or renews a permit. */
+  answerPermit(answer: PermitAnswer): boolean
+  /** Stop one exact command and join its foreground driver/accounting. */
+  stop(request: StopCommandRequest): Promise<{ readonly state: StopState; readonly result?: CommandResult }>
+  /** Read current in-process state under the host authority fence. */
+  observe(): { readonly poisoned: boolean; readonly disposed: boolean; readonly phase?: CommandPhase; readonly ref?: CommandRef }
+  /** Close admission and join owned work before removing listeners/attachment. */
+  dispose(): Promise<void>
+}
