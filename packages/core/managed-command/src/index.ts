@@ -2,9 +2,9 @@
  * Managed-command ledger: causal operations and turns, single-use effect
  * permits, stop, and durable completion cuts for one command per root session.
  *
- * No producer, Session API, event registration, or bundle row uses this
- * package. Its completion statement covers only operations that a caller
- * admitted; it cannot show that detached processes or other descendants ended.
+ * The required event and root owning journal are registered; no producer,
+ * command endpoint or bundle row uses this package. Its completion statement
+ * covers only operations that a caller admitted; it cannot show that detached processes or other descendants ended.
  * @module @deepseek-ai/dsh-managed-command
  */
 
@@ -58,6 +58,7 @@ import type {
 } from './types.ts'
 
 export type * from './types.ts'
+export { createSessionCommandJournal, ManagedCommandJournalError } from './journal.ts'
 
 /** Fixed version 1 safety ceilings for one command; exceeding one makes the command unresolved. */
 export const MANAGED_COMMAND_LIMITS = Object.freeze({
@@ -336,7 +337,6 @@ function invalidEntry(): never {
 
 /**
  * Recover required version 1 entries from exactly the UTF-8 JSONL bytes accounted.
- * The producer/persistence event registration is a later integration checkpoint.
  * @param entries - complete one-entry byte arrays including the final LF, in root log order.
  * @returns the same causal reducer's bounded prior state; an unresolved tail is not read.
  * @throws ManagedCommandFormatError for invalid framing, shape, positions or encoded limits.

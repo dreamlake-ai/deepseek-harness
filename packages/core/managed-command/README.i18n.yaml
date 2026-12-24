@@ -12,8 +12,11 @@
   en: 68f25f81bc8ee93a
   zh: abd5c625a44aa548
 /deepseek-ai-dsh-managed-command/recover-exact-records:
-  en: 21e56138de746e9a
-  zh: 81ef7a7d1eeb1915
+  en: 610e65ec252b940b
+  zh: 3e85f0e43be5726f
 /deepseek-ai-dsh-managed-command/owning-persistence:
   en: 9a0c24d3032e5a80
-  zh: 16e3f7b9f6f0b101
+  zh: 39b5cc79c80b4467
+/deepseek-ai-dsh-managed-command/create-the-root-journal:
+  en: 6f11187937857e33
+  zh: f28115ad7b0fea5a

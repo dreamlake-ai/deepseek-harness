@@ -293,3 +293,19 @@ export interface EncodedPriorCommandRecovery {
    */
   finish(): PriorCommandState
 }
+
+/** Required root-log record; older builds refuse this discriminator. */
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    /**
+     * Durable managed-command ledger, never a model-visible surface event.
+     * @param data - Exact version 1 command identity and ledger operation.
+     */
+    'managed-command/record': ManagedCommandRecord
+  }
+}
+
+/** Stable recovery exposes no append port for unresolved history. */
+export type SessionCommandJournalRecovery =
+  | { readonly status: 'ready'; readonly prior: Exclude<PriorCommandState, { state: 'unresolved' }>; readonly journal: CommandJournal }
+  | { readonly status: 'unresolved'; readonly prior: Extract<PriorCommandState, { state: 'unresolved' }> }

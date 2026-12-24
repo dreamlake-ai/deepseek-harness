@@ -25,6 +25,12 @@
     },
     {
       "path": "../session"
+    },
+    {
+      "path": "../session-store"
+    },
+    {
+      "path": "../../session/session-persistence"
     }
   ]
 }
