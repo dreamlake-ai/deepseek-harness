@@ -8,14 +8,14 @@ import { expect, it } from 'vitest'
 import type { SessionCommandFrame } from '@deepseek-ai/dsh-api-session-controller/types'
 import { withDefaultWeb, webGet, webRequest } from './default-web-process.ts'
 
-it('uses the supported Web Loader and actual Remote schema for two commands with a real generated child', async (test) => {
+it('uses the default Web preset for cold marker recovery, a real child and a second command', async (test) => {
   let patch = ''
   await withDefaultWeb(test, async (app) => {
     await app.request('roster')
     await expect.poll(async () => {
       try { return JSON.parse(await readFile(join(app.root, 'home', 'managed-fixture-ready.json'), 'utf8')) as unknown }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }
-    }, { timeout: 10000 }).toEqual({ ready: true })
+    }, { timeout: 10000 }).toEqual({ ready: true, agentLive: false, sessionLive: false, markers: 2, lastType: 'session/end-seed' })
     const auth = await webGet(app.url, test.signal), cookie = auth.headers['set-cookie']?.[0]?.split(';', 1)[0]
     if (!cookie) throw new Error('Owned Web authentication cookie missing')
     const rpc = async (method: string, request: object, credential = cookie) => {
@@ -76,6 +76,6 @@ it('uses the supported Web Loader and actual Remote schema for two commands with
     } finally { test.signal.removeEventListener('abort', abort); await close() }
   }, { get patches() { return [patch] }, prepare: async (root) => {
     patch = join(root, 'managed.patch.yml')
-    await writeFile(patch, JSON.stringify([{ insert: [{ id: 'managed-generated-fixture', name: fileURLToPath(new URL('./fixtures/managed-command-controller.mjs', import.meta.url)) }] }]))
+    await writeFile(patch, JSON.stringify([{ id: 'agent-default-model', config: { provider: 'generated-managed', model: 'fixture' } }, { insert: [{ id: 'managed-generated-fixture', name: fileURLToPath(new URL('./fixtures/managed-command-controller.mjs', import.meta.url)) }] }]))
   } })
 }, 60000)

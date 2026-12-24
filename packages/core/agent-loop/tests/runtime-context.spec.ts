@@ -202,7 +202,7 @@ describe('final runtime context admission', () => {
     await f.start()
     expect(f.contexts()).toHaveLength(1)
     expect(f.adapter.requests).toHaveLength(1)
-    if (listener) { expect(f.contexts()[0]!.data).toMatchObject({ id: offered }); expect(checks).toBe(1) }
+    if (listener) { expect(f.contexts()[0]!.data).toMatchObject({ id: offered }); expect(checks).toBe(2) }
   })
 
   it.each(['refuse', 'abort', 'authority'] as const)('refuses before append/model on %s', async (mode) => {
@@ -247,4 +247,20 @@ describe('final runtime context admission', () => {
     expect(f.contexts()).toHaveLength(0)
     expect(f.adapter.requests).toHaveLength(0)
   })
+})
+
+it('admits every final prepared message before append or model effect, without trusting source tags', async () => {
+  const f = await admissionFixture()
+  const extra = createUserMessage({ content: [{ type: 'text', text: 'generated prepared addition' }], source: { kind: 'user' } })
+  f.ctx.on('agent/pre-step', async (_payload, next) => {
+    const decision = await next()
+    return decision.kind === 'enter' ? { ...decision, messages: [...decision.messages, extra] } : decision
+  })
+  f.ctx.on('agent/runtime-context-admission', async ({ message }, next) => {
+    if (message.id === extra.id) throw new Error('generated prepared admission refused')
+    await next()
+  })
+  await f.start()
+  expect(f.agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.id === extra.id)).toHaveLength(0)
+  expect(f.adapter.requests).toHaveLength(0)
 })

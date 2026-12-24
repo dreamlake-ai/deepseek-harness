@@ -95,6 +95,15 @@ async function opened(f: Awaited<ReturnType<typeof fixture>>) {
 
 it('accounts normal delegation, child model/tool and the later parent return in one command', async () => {
   const f = await fixture()
+  let prepared = 0
+  f.ctx.on('agent/pre-step', async (_payload, next) => {
+    const decision = await next()
+    if (decision.kind !== 'enter') return decision
+    prepared++
+    return { ...decision, messages: [...decision.messages, createUserMessage({
+      content: [{ type: 'text', text: 'generated plugin context' }], source: { kind: 'user' },
+    })] }
+  })
   const counts = new Map<string, number>()
   let childTools = 0
   f.ctx.tools.register(defineTool({ name: 'owned', description: 'generated child tool', parameters: {},
@@ -117,6 +126,8 @@ it('accounts normal delegation, child model/tool and the later parent return in 
   if (result.state !== 'cut') throw new Error('no cut')
   expect(new Set(result.cut.turns.map(turn => turn.sessionId)).size).toBe(2)
   expect(childTools).toBe(1)
+  expect(prepared).toBeGreaterThan(2)
+  expect(result.cut.turns).toHaveLength(3)
   expect(f.permits.filter(permit => permit.effect === 'activation')).toHaveLength(1)
 })
 
@@ -247,4 +258,51 @@ it('releases child admission when attachment loses authority after registration'
   f.options.assertCurrent = () => {}
   f.handle = await attachManagedAgentRoot(f.ctx, f.agent, f.options)
   expect(f.handle.observe()).toMatchObject({ poisoned: false, disposed: false })
+})
+
+
+it('keeps unmatched direct context append poisonous rather than trusting its source', async () => {
+  const f = await fixture()
+  f.ctx.on('agent/pre-step', async ({ agent }, next) => {
+    agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'unowned direct context' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    return next()
+  })
+  expect(await (await opened(f)).result).toMatchObject({ state: 'unresolved' })
+  expect(f.adapter.calls).toBe(0)
+})
+
+it('rejects a changed claimed message before append and model dispatch', async () => {
+  const f = await fixture()
+  f.ctx.on('agent/pre-step', async (_payload, next) => {
+    const decision = await next()
+    return decision.kind === 'enter' ? { ...decision, messages: decision.messages.map(message => message.id === f.message.id
+      ? { ...message, content: [{ type: 'text' as const, text: 'changed attributed input' }] } : message) } : decision
+  })
+  expect(await (await opened(f)).result).toMatchObject({ state: 'unresolved' })
+  expect(f.adapter.calls).toBe(0)
+  expect(f.agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.id === f.message.id)).toHaveLength(0)
+})
+
+it.each(['authority', 'abort'] as const)('rechecks prepared context after a held listener loses %s', async (mode) => {
+  const f = await fixture(), entered = barrier(), release = barrier()
+  onTestFinished(() => { release.resolve() })
+  const extra = createUserMessage({ content: [{ type: 'text', text: 'held prepared context' }], source: { kind: 'user' } })
+  f.ctx.on('agent/pre-step', async (_payload, next) => {
+    const decision = await next()
+    return decision.kind === 'enter' ? { ...decision, messages: [...decision.messages, extra] } : decision
+  })
+  f.ctx.on('agent/runtime-context-admission', async ({ message }, next) => {
+    await next()
+    if (message.id === extra.id) { entered.resolve(); await release.promise }
+  })
+  const command = await opened(f)
+  await entered.promise
+  if (mode === 'authority') f.deny()
+  else f.agent.cancel({ kind: 'user' })
+  release.resolve()
+  expect(await command.result).toMatchObject(mode === 'abort' ? { state: 'cut', durable: true } : { state: 'unresolved' })
+  expect(f.adapter.calls).toBe(0)
+  expect(f.agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.id === extra.id)).toHaveLength(0)
 })

@@ -35,14 +35,24 @@ export function apply(ctx) {
   ctx.llm.registerAdapter(['generated-managed'], new Generated())
   ctx.tools.register(defineTool({ name: 'generated_owned', description: 'Returns fixed generated fixture data', parameters: {},
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute() { return 'owned fixture result' } }))
-  let work, owned
+  let work
   async function initialize() {
   await ctx.plugin(SubagentTool, { provider: 'spawn', maxDepth: 1 })
   const log = await ctx.sessionPersistence.create(buildSessionHeader(sessionId, { cwd: process.cwd() }))
   await log.append([{ type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } }, { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } }]); await log.close()
   const handle = await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'generated-managed', model: 'fixture' } })
-  owned = handle
-  await writeFile(join(process.env.DSH_HOME, 'managed-fixture-ready.json'), JSON.stringify({ ready: true }))
+  await handle.dispose()
+  // The first Web restore persists ordinary permission defaults. A second
+  // supported restore closes on its marker without introducing fixture rows.
+  const restored = await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'generated-managed', model: 'fixture' } })
+  await restored.dispose()
+  const stored = await ctx.sessionPersistence.open(sessionId, 'read')
+  try {
+    const events = (await stored.read()).events
+    await writeFile(join(process.env.DSH_HOME, 'managed-fixture-ready.json'), JSON.stringify({ ready: true,
+      agentLive: !!ctx.agents.get(sessionId), sessionLive: !!ctx.sessions.get(sessionId),
+      markers: events.filter(row => row.type === 'session/end-seed').length, lastType: events.at(-1)?.type }))
+  } finally { await stored.close() }
   }
   const receive = message => {
     if (message !== 'roster' || work) return
@@ -51,6 +61,6 @@ export function apply(ctx) {
   }
   ctx.effect(() => {
     process.on('message', receive)
-    return async () => { process.off('message', receive); await work; await owned?.dispose() }
+    return async () => { process.off('message', receive); await work }
   }, 'managed-controller-fixture.agent')
 }

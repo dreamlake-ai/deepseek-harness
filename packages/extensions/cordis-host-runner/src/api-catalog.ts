@@ -7010,8 +7010,8 @@ export const EVENT_API: readonly EventApiEntry[] = [
     name: 'agent/runtime-context-admission',
     mode: 'waterfall',
     signature: '\'agent/runtime-context-admission\'(this: Scoped<Agent>, payload: { agent: Agent; message: UserMessage; turn: number; step: number; signal: AbortSignal; install: (check: () => void) => void }, next: () => Promise<void>): Promise<void>',
-    summary: 'Admit the exact final runtime-context message immediately before append.',
-    description: 'Admit the exact final runtime-context message immediately before append. Calling and awaiting next() permits this one message; rejection or not delegating refuses the request. install() adds a synchronous authority check executed immediately before the driver appends after all listeners. A thenable check result refuses append and its rejection is observed. This is not inbox input or a new turn. Scoped listeners must retain authority across awaits. The driver checks its turn and signal again at append. With no listener it keeps the ordinary append behavior. Message source tags confer no authority.',
+    summary: 'Admit each exact final prepared step message immediately before append.',
+    description: 'Admit each exact final prepared step message immediately before append. Calling and awaiting next() permits this one message; rejection or not delegating refuses the request. install() adds a synchronous authority check executed immediately before the driver appends after all listeners. A thenable check result refuses append and its rejection is observed. The message may be an already claimed input or prepared context; this does not claim another inbox input or create a new turn. Scoped listeners must retain authority across awaits. The driver checks its turn and signal again at append. With no listener it keeps the ordinary append behavior. Message source tags confer no authority.',
     parameters: [{ name: 'payload', description: 'Exact message, active step and synchronous authority registration.' }],
   },
   {

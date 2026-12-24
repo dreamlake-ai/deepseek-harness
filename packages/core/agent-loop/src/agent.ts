@@ -440,8 +440,8 @@ export class ReactLoopAgent implements Agent {
     return true
   }
 
-  /** Admit only the exact final projection, with a fresh driver fence at append. */
-  private async appendRuntimeContext(message: UserMessage, turn: number, step: number, signal: AbortSignal): Promise<void> {
+  /** Admit each exact final prepared message, with a fresh driver fence at append. */
+  private async appendPreparedMessage(message: UserMessage, turn: number, step: number, signal: AbortSignal): Promise<void> {
     let open = true, admitted = false
     const checks: (() => void)[] = []
     const assertCurrent = () => {
@@ -508,16 +508,16 @@ export class ReactLoopAgent implements Agent {
         for (const message of decision.messages) {
           if (message.source.kind === 'runtime-context') {
             if (context !== undefined && !contextAdmitted) {
-              await this.appendRuntimeContext(context, turn, step, signal)
+              await this.appendPreparedMessage(context, turn, step, signal)
               contextAdmitted = true
             }
           } else {
-            this.session.append('user/message', message, { surfaceOp: 'append' })
+            await this.appendPreparedMessage(message, turn, step, signal)
           }
         }
       }
       if (context !== undefined && !contextAdmitted) {
-        await this.appendRuntimeContext(context, turn, step, signal)
+        await this.appendPreparedMessage(context, turn, step, signal)
       }
       firstAttempt = false
       const request = this.buildRequest(config, preparedCall, assembly.tools, { turn, step }, startsRequestSeries, signal)

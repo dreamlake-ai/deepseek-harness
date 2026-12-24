@@ -1194,15 +1194,17 @@ Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/s
 
 #### `agent/runtime-context-admission` — waterfall
 
-Admit the exact final runtime-context message immediately before append. Calling and awaiting next() permits this one message; rejection or not delegating refuses the request. install() adds a synchronous authority check executed immediately before the driver appends after all listeners. A thenable check result refuses append and its rejection is observed. This is not inbox input or a new turn. Scoped listeners must retain authority across awaits. The driver checks its turn and signal again at append. With no listener it keeps the ordinary append behavior. Message source tags confer no authority.
+Admit each exact final prepared step message immediately before append. Calling and awaiting next() permits this one message; rejection or not delegating refuses the request. install() adds a synchronous authority check executed immediately before the driver appends after all listeners. A thenable check result refuses append and its rejection is observed. The message may be an already claimed input or prepared context; this does not claim another inbox input or create a new turn. Scoped listeners must retain authority across awaits. The driver checks its turn and signal again at append. With no listener it keeps the ordinary append behavior. Message source tags confer no authority.
 
 ```ts cordis-catalog
 /**
- * Admit the exact final runtime-context message immediately before append.
+ * Admit each exact final prepared step message immediately before append.
  * Calling and awaiting next() permits this one message; rejection or not
  * delegating refuses the request. install() adds a synchronous authority
  * check executed immediately before the driver appends after all listeners.
- * A thenable check result refuses append and its rejection is observed. This is not inbox input or a new turn.
+ * A thenable check result refuses append and its rejection is observed.
+ * The message may be an already claimed input or prepared context; this
+ * does not claim another inbox input or create a new turn.
  * Scoped listeners must retain authority across awaits. The driver checks
  * its turn and signal again at append. With no listener it keeps
  * the ordinary append behavior. Message source tags confer no authority.

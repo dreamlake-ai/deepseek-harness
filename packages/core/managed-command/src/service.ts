@@ -612,20 +612,36 @@ export async function attachManagedAgentRoot(
             const scope = getScope()
             if (!scope) throw new ManagedAgentError()
             const run = admissible(scope), currentTurn = scope.turn
-            if (!currentTurn || currentTurn.number !== turn || !currentTurn.anchor || contexts.has(message.id)
-              || scope.inputs.has(message.id)) throw new ManagedAgentError()
-            const bytes = JSON.stringify(message)
-            if (run.contextCount >= 2048 || run.inputBytes + Buffer.byteLength(bytes) > 4 * 1024 * 1024) throw new ManagedAgentError()
-            const record = { bytes, message, consumed: false }
-            contexts.set(message.id, record); run.contextCount++; run.inputBytes += Buffer.byteLength(bytes)
+            if (!currentTurn || currentTurn.number !== turn || !currentTurn.anchor || contexts.has(message.id)) {
+              throw new ManagedAgentError()
+            }
+            const bytes = JSON.stringify(message), input = scope.inputs.get(message.id)
+            let assertMessage: () => void
+            if (input) {
+              assertMessage = () => {
+                if (scope.inputs.get(message.id) !== input || !input.inserted || !input.observed
+                  || input.claimed !== turn || input.committed || input.bytes !== bytes || JSON.stringify(message) !== bytes) {
+                  throw new ManagedAgentError()
+                }
+              }
+              assertMessage()
+            } else {
+              if (run.contextCount >= 2048 || run.inputBytes + Buffer.byteLength(bytes) > 4 * 1024 * 1024) throw new ManagedAgentError()
+              const record = { bytes, message, consumed: false }
+              contexts.set(message.id, record); run.contextCount++; run.inputBytes += Buffer.byteLength(bytes)
+              assertMessage = () => {
+                if (record.consumed || record.message !== message || JSON.stringify(message) !== bytes) throw new ManagedAgentError()
+              }
+            }
             await recovered.acknowledgePrefix()
             signal.throwIfAborted(); drain()
-            if (admissible(scope) !== run || scope.turn !== currentTurn || JSON.stringify(message) !== bytes) throw new ManagedAgentError()
+            if (admissible(scope) !== run || scope.turn !== currentTurn) throw new ManagedAgentError()
+            assertMessage()
             install(() => {
               try {
                 signal.throwIfAborted(); drain()
-                if (admissible(scope) !== run || scope.turn !== currentTurn || record.consumed
-                  || record.message !== message || JSON.stringify(message) !== bytes) throw new ManagedAgentError()
+                if (admissible(scope) !== run || scope.turn !== currentTurn) throw new ManagedAgentError()
+                assertMessage()
               } catch (error) { fail(); throw error }
             })
             await next()
