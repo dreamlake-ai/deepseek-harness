@@ -1,9 +1,12 @@
 /** Agent activation, composition, and initial model route owned by API Session. */
 
 import type {} from '@deepseek-ai/dsh-fs'
+import { isDeepStrictEqual } from 'node:util'
+import { z } from 'zod'
+import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
-import type { Context } from '@deepseek-ai/cordis'
+import { symbols, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions, AgentSetup } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
@@ -120,7 +123,69 @@ export class ApiSessionAgentController {
   private readonly imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
 
   /** @param ctx - Host context carrying Agent, model, persistence, and Typert services. */
-  constructor(private readonly ctx: Context) {}
+  constructor(private readonly ctx: Context, private readonly ordinary: (id: SessionId) => void = () => {}) {}
+
+  /**
+   * Prepare a root under a pre-step refusal until the managed attachment owns it.
+   * @param sessionId - exact root.
+   * @param current - current Remote reservation across awaits.
+   * @returns live idle Agent and the preparation guard's disposer.
+   */
+  async managedAgent(
+    sessionId: SessionId, current: () => void,
+  ): Promise<{ agent: Agent; release: () => void; dispose: () => Promise<void> }> {
+    current()
+    const found = this.liveAgent(sessionId)
+    if (found && 'error' in found) throw found.error
+    if (found) {
+      if (found.agent.inbox.nextTurn.length || found.agent.inbox.nextStep.length) throw new RemoteError('session/managed-unavailable', 'Managed root has pending input', {})
+      return { agent: found.agent, release() {}, async dispose() {} }
+    }
+    if (this.resumes.has(sessionId) || this.ctx.sessions.get(sessionId)) throw new RemoteError('session/managed-unavailable', 'Root is already being activated', {})
+    const dataService = this.ctx.get('sessionData')
+    if (!dataService) throw new RemoteError('session/managed-unavailable', 'Cold root data service is unavailable', {})
+    using observation = await this.ctx.sessionQuery.observeSession(sessionId)
+    const data = observation.data
+    const persistedCount = observation.persistedEventCount
+    current()
+    // The actual owner state includes interrupted claims omitted from the public inbox view.
+    const state = data.getState('inbox')
+    const empty = z.strictObject({ queues: z.strictObject({ 'next-turn': z.array(z.unknown()).max(0), 'next-step': z.array(z.unknown()).max(0) }),
+      claim: z.strictObject({ pending: z.array(z.unknown()).max(0), interrupted: z.array(z.unknown()).max(0) }) })
+    if (hasApiSessionSubagentOwner({ header: data.header }) || !state || !state.meta.registered || state.meta.error
+      || state.meta.seq !== data.seq - 1 || state.meta.stateVersion !== 3 || !empty.safeParse(state.value).success
+      || persistedCount === undefined || data.seq !== persistedCount || data.seq > 8192) {
+      throw new RemoteError('session/managed-unavailable', 'Cold root is pending or cannot be qualified', {})
+    }
+    const prefix = await data.readEvents(SessionLogOffset(0), persistedCount)
+    current()
+    if (Buffer.byteLength(JSON.stringify(prefix)) > 4 * 1024 * 1024) throw new RemoteError('session/managed-unavailable', 'Cold root exceeds recovery bounds', {})
+    const lastRecord = prefix.findLast(event => event.type === 'managed-command/record')
+    if (lastRecord?.type === 'managed-command/record' && lastRecord.data.op !== 'cut') throw new RemoteError('session/managed-unavailable', 'Cold managed command remains unresolved', {})
+    const removeGuard = this.ctx.on('agent/pre-step', (payload, next) => payload.agent.id === sessionId ? Promise.resolve({ kind: 'reject' as const }) : next())
+    try {
+      current()
+      if (Reflect.get(this.ctx.get('sessionData') ?? {}, symbols.original) !== Reflect.get(dataService, symbols.original) || this.ctx.agents.get(sessionId) || this.ctx.sessions.get(sessionId)) throw new RemoteError('session/managed-unavailable', 'Cold root owner changed', {})
+      const composition = await this.composeAgent(this.presetForObservation(observation))
+      current()
+      const handle = await this.ctx.agents.resume({
+        resumeSessionId: sessionId, agentOptions: this.agentOptions(), setup: async (agentCtx, agent) => {
+          current()
+          const actual = await agent.session.readEvents(SessionLogOffset(0), agent.session.seq)
+          const marker = actual.at(-1)
+          current()
+          const sameLog = prefix.at(-1)?.type === 'session/end-seed' ? isDeepStrictEqual(actual, prefix)
+            : actual.length === prefix.length + 1 && marker?.type === 'session/end-seed' && isDeepStrictEqual(marker.data, {}) && isDeepStrictEqual(actual.slice(0, -1), prefix)
+          if (!sameLog || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new RemoteError('session/managed-unavailable', 'Cold root changed during acquisition', {})
+          return composition.setup(agentCtx, agent)
+        } })
+      try { current(); if (handle.agent.inbox.nextTurn.length || handle.agent.inbox.nextStep.length) throw new RemoteError('session/managed-unavailable', 'Cold root is no longer idle', {}) }
+      catch (error: unknown) { await handle.dispose(); throw error }
+      return { agent: handle.agent, release: removeGuard, async dispose() {
+        try { await handle.dispose() } finally { removeGuard() }
+      } }
+    } catch (error: unknown) { removeGuard(); throw error }
+  }
 
   /**
    * Configure Session and Agent lookups for Typert.
@@ -150,6 +215,7 @@ export class ApiSessionAgentController {
    * @returns the live Agent or a stable Session-domain failure.
    */
   async resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult> {
+    this.ordinary(sessionId)
     return this.resolve(sessionId)
   }
 
@@ -159,6 +225,7 @@ export class ApiSessionAgentController {
    * @returns the live Agent or a stable Session-domain failure.
    */
   async resolveObservedAgent(observation: SessionObservation): Promise<ApiSessionAgentResult> {
+    this.ordinary(observation.header.id)
     return this.resolve(observation.header.id, observation)
   }
 

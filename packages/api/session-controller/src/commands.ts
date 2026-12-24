@@ -420,6 +420,41 @@ export class SessionCommandController {
     return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
   }
 
+  /**
+   * Admit managed content without ordinary prompt deduplication or dispatch.
+   * @param agent - exact selected live root.
+   * @param request - content and existing request identity.
+   * @param source - actual owner message source.
+   * @param current - effect-time authority check across intake.
+   * @returns immutable input and receipt ownership until the ledger accepts it.
+   */
+  async managedInput(agent: Agent, request: SessionPromptRequest, source: MessageSource, current: () => void): Promise<{
+    agent: Agent
+    message: UserMessage
+    commit: () => void
+    dispose: () => void
+  }> {
+    current()
+    if (!hasPromptContent(request.content)) throw new RemoteError('gateway/bad-request', 'Managed prompt must contain input', {})
+    const admission = resolvePromptFileReceipts(request.content, receiptId => this.ctx.fileUploads.resolve(agent, receiptId))
+    if (admission.content.some(part => part.type === 'image')) {
+      const selected = agent.model.current()
+      if (selected !== undefined) {
+        const model = await this.ctx.llm.resolveModelInfo(selected.provider, selected.model)
+        current()
+        if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
+          throw new RemoteError('session/attachment-invalid', 'Selected model does not support image input', { reason: 'MODEL_DOES_NOT_SUPPORT_IMAGES' })
+        }
+      }
+    }
+    const content = await this.ctx.attachments.admitPromptContent(admission.content)
+    current()
+    if (this.ctx.agents.get(agent.id) !== agent) throw new RemoteError('session/managed-unavailable', 'Managed Agent changed during intake', {})
+    const message = freezeMessage(createUserMessage({ content, source }))
+    const binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
+    return { agent, message, commit: () => { binding.commit() }, dispose: () => { binding[Symbol.dispose]() } }
+  }
+
   /** Recover first input acceptance, including claimed or removed messages, from unseen log entries. */
   private hasPromptRequest(session: Session, requestId: SessionRequestId): boolean {
     let receipts = this.promptReceipts.get(session)

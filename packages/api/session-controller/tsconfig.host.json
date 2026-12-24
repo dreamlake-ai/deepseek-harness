@@ -27,7 +27,9 @@
     "src/media-references.ts",
     "src/archived-session-gate.ts",
     "src/skill-catalog.ts",
-    "src/continuation.ts"
+    "src/continuation.ts",
+    "src/managed-command.ts",
+    "src/managed-recovery.ts"
   ],
   "references": [
     {
@@ -128,6 +130,9 @@
     },
     {
       "path": "../../util/brand"
+    },
+    {
+      "path": "../../core/managed-command"
     }
   ]
 }

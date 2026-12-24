@@ -4477,6 +4477,36 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'acknowledgement that the Agent accepted the prompt.',
       },
       {
+        signature: '@Remote({ mode: \'stream\' }) commandObserve(request: SessionCommandAddress, signal: AbortSignal): AsyncIterable<SessionCommandFrame>',
+        description: 'Reserve managed authority on this exact Remote connection.',
+        parameters: [{ name: 'request', description: 'root and command identity.' }, { name: 'signal', description: 'stream lifetime.' }],
+        returns: 'bounded control frames and joined finalization.',
+      },
+      {
+        signature: '@Remote(\'commandOpen\') async commandOpen(request: SessionCommandOpenRequest): Promise<SessionCommandOpenValue>',
+        description: 'Open one immutable managed input.',
+        parameters: [{ name: 'request', description: 'exact command and prompt.' }],
+        returns: 'ledger admission, not completion.',
+      },
+      {
+        signature: '@Remote(\'commandPermit\') commandPermit(request: SessionCommandPermitRequest): { readonly accepted: boolean }',
+        description: 'Answer only an offered permit on its owning connection.',
+        parameters: [{ name: 'request', description: 'complete permit identity.' }],
+        returns: 'whether the ledger accepted it.',
+      },
+      {
+        signature: '@Remote(\'commandStop\') commandStop(request: SessionCommandStopRequest): Promise<SessionCommandStopValue>',
+        description: 'Join an explicit exact-command stop.',
+        parameters: [{ name: 'request', description: 'retained stop identity.' }],
+        returns: 'existing ledger stop state.',
+      },
+      {
+        signature: '@Remote(\'commandStatus\') commandStatus(request: SessionCommandAddress): SessionCommandStatus',
+        description: 'Observe without implicit Agent resume or writer acquisition.',
+        parameters: [{ name: 'request', description: 'retained command.' }],
+        returns: 'known state or explicit uncertainty.',
+      },
+      {
         signature: '@Remote(\'attachment\') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
         description: 'Read one image from the attachment store after gateway authorization.',
         parameters: [{ name: 'request', description: 'image reference and gateway permission scope; Session existence is not checked.' }],
@@ -5037,6 +5067,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     summary: 'Log-backed title fold plus asynchronous fallback generation.',
     description: 'Log-backed title fold plus asynchronous fallback generation.',
     methods: [
+      {
+        signature: 'hold(session: Session): SessionTitleHold',
+        description: 'Close title admission synchronously and abort and join this Session\'s existing work.',
+        parameters: [{ name: 'session', description: 'exact live Session in this service\'s store.' }],
+        returns: 'an independent hold; manual rename/refresh refuse until every hold releases.',
+      },
       {
         signature: 'get(session: Session): SessionTitleSnapshot | undefined',
         description: 'Read the latest folded title from one live or replayed session through the host-only snapshot projection.',
@@ -8499,6 +8535,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface CollectedOutput {\n    text: string;\n    truncated: boolean;\n    spillPath?: string;\n}',
   },
   {
+    name: 'CommandAttemptId',
+    declaration: 'export type CommandAttemptId = Branded<\'CommandAttemptId\'>;',
+  },
+  {
+    name: 'CommandCut',
+    declaration: 'export interface CommandCut {\n    readonly kind: \'quiescent\' | \'stopped\';\n    readonly certifies: \'tracked-operations\';\n    readonly throughSeq: SessionSeq;\n    readonly turns: readonly CommandTurn[];\n    readonly operations: number;\n}',
+  },
+  {
     name: 'CommandDefinition',
     declaration: 'export interface CommandDefinition {\n    readonly definitionId?: CommandDefinitionId;\n    readonly name: string;\n    readonly description: string;\n    readonly input?: CommandInputDescriptor;\n    readonly recordInput?: boolean;\n    readonly handler: (invocation: CommandInvocation) => CommandResult | Promise<CommandResult>;\n}',
   },
@@ -8535,6 +8579,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface CommandInvocation {\n    readonly commandId: CommandId;\n    readonly agent: Agent;\n    readonly rawInput: string;\n    readonly attachments: readonly (ImageBlock | FileBlock)[];\n    readonly signal: AbortSignal;\n}',
   },
   {
+    name: 'CommandLaunchId',
+    declaration: 'export type CommandLaunchId = Branded<\'CommandLaunchId\'>;',
+  },
+  {
+    name: 'CommandPhase',
+    declaration: 'export type CommandPhase = \'open\' | \'stopping\' | \'sealed\' | \'cut\' | \'unresolved\';',
+  },
+  {
+    name: 'CommandRef',
+    declaration: 'export interface CommandRef {\n    readonly version: 1;\n    readonly commandId: ManagedCommandId;\n    readonly requestId: CommandRequestId;\n    readonly attemptId: CommandAttemptId;\n    readonly launchId: CommandLaunchId;\n}',
+  },
+  {
+    name: 'CommandRequestId',
+    declaration: 'export type CommandRequestId = Branded<\'CommandRequestId\'>;',
+  },
+  {
     name: 'CommandResult',
     declaration: 'export type CommandResult = {\n    readonly kind: \'success\';\n    readonly text?: string;\n    readonly sourceEventSeq?: SessionSeq;\n} | {\n    readonly kind: \'error\';\n    readonly text: string;\n};',
   },
@@ -8553,6 +8613,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'CommandSubmitAttachment',
     declaration: 'export type CommandSubmitAttachment = ({\n    readonly type: \'image\';\n} & EncodedImageAttachment) | {\n    readonly type: \'file\';\n    readonly receiptId: string;\n};',
+  },
+  {
+    name: 'CommandTurn',
+    declaration: 'export interface CommandTurn extends TurnStart {\n    readonly endSeq: SessionSeq;\n}',
   },
   {
     name: 'CompactionAgentContext',
@@ -10971,6 +11035,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface LspRange {\n    readonly start: LspPosition;\n    readonly end: LspPosition;\n}',
   },
   {
+    name: 'ManagedCommandId',
+    declaration: 'export type ManagedCommandId = Branded<\'CommandId\'>;',
+  },
+  {
+    name: 'ManagedCommandResult',
+    declaration: 'export type ManagedCommandResult = {\n    readonly state: \'cut\';\n    readonly cut: CommandCut;\n    readonly cutSeq: SessionSeq;\n    readonly durable: true;\n} | {\n    readonly state: \'unresolved\';\n    readonly code: UnresolvedCode;\n};',
+  },
+  {
     name: 'ManagementError',
     declaration: 'export interface ManagementError {\n    code: ReadOnlyReason | \'unknown-plugin\' | \'invalid-spec\' | \'already-installed\' | \'ambiguous-install\' | \'not-bundle\' | \'not-removable\' | \'stop-profile\' | \'bundle-in-use\' | \'stale-approval\' | \'incompatible-version\' | \'unsupported-platform\' | \'unexpected-package\' | \'operation-error\';\n    diagnostic?: string;\n    incompatible?: IncompatiblePlugin[];\n    platforms?: string[];\n}',
   },
@@ -11427,6 +11499,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type OneShotScheduleRecord = AfterScheduleRecord | AtScheduleRecord;',
   },
   {
+    name: 'OpenRefusal',
+    declaration: 'export type OpenRefusal = \'busy\' | \'prior-unresolved\' | \'duplicate-request\' | \'request-conflict\' | \'deadline-exceeded\' | \'unresolved\';',
+  },
+  {
+    name: 'OperationId',
+    declaration: 'export type OperationId = Branded<\'OperationId\'>;',
+  },
+  {
     name: 'OptionalSessionSeq',
     declaration: 'export type OptionalSessionSeq = SessionSeq | null;',
   },
@@ -11529,6 +11609,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PermissionSelection',
     declaration: 'export interface PermissionSelection {\n    currentValue: string;\n}',
+  },
+  {
+    name: 'PermitAnswer',
+    declaration: 'export interface PermitAnswer extends PermitIdentity {\n    readonly allow: boolean;\n}',
+  },
+  {
+    name: 'PermitEffect',
+    declaration: 'export type PermitEffect = \'model\' | \'tool\' | \'job\' | \'activation\';',
+  },
+  {
+    name: 'PermitId',
+    declaration: 'export type PermitId = Branded<\'PermitId\'>;',
+  },
+  {
+    name: 'PermitIdentity',
+    declaration: 'export interface PermitIdentity {\n    readonly ref: CommandRef;\n    readonly permitId: PermitId;\n    readonly operationId: OperationId;\n    readonly effect: PermitEffect;\n}',
   },
   {
     name: 'PiAiChatTemplateKwarg',
@@ -11753,6 +11849,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PrincipalMap',
     declaration: 'export interface PrincipalMap {\n    owner: {\n        readonly kind: \'owner\';\n    };\n}',
+  },
+  {
+    name: 'PriorCommandState',
+    declaration: 'export type PriorCommandState = {\n    readonly state: \'none\';\n} | {\n    readonly state: \'cut\';\n    readonly ref: CommandRef;\n    readonly cut: CommandCut;\n} | {\n    readonly state: \'unresolved\';\n    readonly ref: CommandRef;\n    readonly abandoned: boolean;\n};',
   },
   {
     name: 'ProductEvent',
@@ -12539,6 +12639,38 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionChangeRequestsListener = (changeRequests: readonly SessionChangeRequest[]) => void;',
   },
   {
+    name: 'SessionCommandAddress',
+    declaration: 'export interface SessionCommandAddress {\n    readonly sessionId: SessionId;\n    readonly ref: import(\'@deepseek-ai/dsh-managed-command/wire\').CommandRef;\n}',
+  },
+  {
+    name: 'SessionCommandFrame',
+    declaration: 'export type SessionCommandFrame = ({\n    readonly kind: \'ready\';\n} & SessionCommandAddress) | {\n    readonly kind: \'permit\';\n    readonly sessionId: SessionId;\n    readonly request: import(\'@deepseek-ai/dsh-managed-command/wire\').PermitIdentity;\n} | ({\n    readonly kind: \'result\';\n    readonly result: import(\'@deepseek-ai/dsh-managed-command/wire\').ManagedCommandResult;\n} & SessionCommandAddress);',
+  },
+  {
+    name: 'SessionCommandOpenRequest',
+    declaration: 'export interface SessionCommandOpenRequest extends SessionCommandAddress {\n    readonly deadlineAt: number;\n    readonly content: readonly PromptContentPart[];\n    readonly clientTimeZone?: string;\n}',
+  },
+  {
+    name: 'SessionCommandOpenValue',
+    declaration: 'export type SessionCommandOpenValue = {\n    readonly opened: true;\n    readonly ref: import(\'@deepseek-ai/dsh-managed-command/wire\').CommandRef;\n    readonly messageId: MessageId;\n} | {\n    readonly opened: false;\n    readonly code: import(\'@deepseek-ai/dsh-managed-command/wire\').OpenRefusal;\n};',
+  },
+  {
+    name: 'SessionCommandPermitRequest',
+    declaration: 'export interface SessionCommandPermitRequest {\n    readonly sessionId: SessionId;\n    readonly answer: import(\'@deepseek-ai/dsh-managed-command/wire\').PermitAnswer;\n}',
+  },
+  {
+    name: 'SessionCommandStatus',
+    declaration: 'export type SessionCommandStatus = ({\n    readonly state: \'live\';\n    readonly phase: import(\'@deepseek-ai/dsh-managed-command/wire\').CommandPhase;\n    readonly poisoned: boolean;\n} & SessionCommandAddress) | ({\n    readonly state: \'result\';\n    readonly result: import(\'@deepseek-ai/dsh-managed-command/wire\').ManagedCommandResult;\n} & SessionCommandAddress) | {\n    readonly state: \'recorded\';\n    readonly sessionId: SessionId;\n    readonly prior: import(\'@deepseek-ai/dsh-managed-command/wire\').PriorCommandState;\n    readonly verification: \'root-log-only\';\n} | {\n    readonly state: \'unknown\';\n    readonly sessionId: SessionId;\n    readonly reason: \'not-retained\' | \'unavailable\';\n};',
+  },
+  {
+    name: 'SessionCommandStopRequest',
+    declaration: 'export interface SessionCommandStopRequest {\n    readonly sessionId: SessionId;\n    readonly request: import(\'@deepseek-ai/dsh-managed-command/wire\').StopCommandRequest;\n}',
+  },
+  {
+    name: 'SessionCommandStopValue',
+    declaration: 'export interface SessionCommandStopValue {\n    readonly state: import(\'@deepseek-ai/dsh-managed-command/wire\').StopState;\n    readonly result?: import(\'@deepseek-ai/dsh-managed-command/wire\').ManagedCommandResult;\n}',
+  },
+  {
     name: 'SessionConstructionOptions',
     declaration: 'export interface SessionConstructionOptions {\n    readonly mode: \'create\' | \'restore\';\n}',
   },
@@ -13147,6 +13279,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionTitleEventData {\n    readonly title: string;\n    readonly messageSeqs: SessionSeq[];\n    readonly source: SessionTitleSource;\n}',
   },
   {
+    name: 'SessionTitleHold',
+    declaration: 'export interface SessionTitleHold {\n    readonly ready: Promise<void>;\n    release(): Promise<void>;\n}',
+  },
+  {
     name: 'SessionTitleModelIdentity',
     declaration: 'export interface SessionTitleModelIdentity {\n    readonly provider: string;\n    readonly model: string;\n}',
   },
@@ -13595,12 +13731,28 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface StallProfileSummary {\n    readonly id: InspectorId<\'StallProfileId\'>;\n    readonly capturedAt: number;\n    readonly durationMs: number;\n}',
   },
   {
+    name: 'StopCause',
+    declaration: 'export type StopCause = \'user-cancel\' | \'lease-lost\' | \'deadline-exceeded\' | \'needs-human\';',
+  },
+  {
+    name: 'StopCommandRequest',
+    declaration: 'export interface StopCommandRequest {\n    readonly ref: CommandRef;\n    readonly stopId: StopId;\n    readonly cause: StopCause;\n}',
+  },
+  {
+    name: 'StopId',
+    declaration: 'export type StopId = Branded<\'StopId\'>;',
+  },
+  {
     name: 'StopShareRequest',
     declaration: 'export interface StopShareRequest {\n    readonly shareId: string;\n}',
   },
   {
     name: 'StopShareResult',
     declaration: 'export interface StopShareResult {\n    readonly ok: true;\n    readonly relay?: \'unreachable\';\n}',
+  },
+  {
+    name: 'StopState',
+    declaration: 'export type StopState = \'wrong-command\' | \'stopping\' | \'cut-sealed\' | \'cut\' | \'unresolved\';',
   },
   {
     name: 'StorageBackend',
@@ -14367,6 +14519,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface TurnEndReasonMap {\n    completed: {\n        kind: \'completed\';\n    };\n    aborted: {\n        kind: \'aborted\';\n        reason: TurnEndCancelCause;\n    };\n    blocked: {\n        kind: \'blocked\';\n    };\n    error: {\n        kind: \'error\';\n        error: LlmFailure;\n    };\n    \'max-tokens\': {\n        kind: \'max-tokens\';\n    };\n    interrupted: {\n        kind: \'interrupted\';\n    };\n    forked: {\n        kind: \'forked\';\n    };\n}',
   },
   {
+    name: 'TurnStart',
+    declaration: 'export interface TurnStart {\n    readonly sessionId: SessionId;\n    readonly startSeq: SessionSeq;\n    readonly messageId: MessageId;\n    readonly operationId: OperationId;\n}',
+  },
+  {
     name: 'TurnStartInput',
     declaration: 'export interface TurnStartInput {\n    text: string;\n    turnId: string;\n    agentId?: string;\n}',
   },
@@ -14533,6 +14689,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'UiRenderResult',
     declaration: 'export type UiRenderResult = UiNode;',
+  },
+  {
+    name: 'UnresolvedCode',
+    declaration: 'export type UnresolvedCode = \'capacity-exceeded\' | \'append-failed\' | \'flush-failed\' | \'operation-lost\' | \'work-unsettled\' | \'aborted-externally\';',
   },
   {
     name: 'UpdateBundleOptions',

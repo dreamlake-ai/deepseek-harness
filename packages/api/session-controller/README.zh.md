@@ -14,6 +14,7 @@ kind: "package-reference"
 
 ## 目录
 
+- [受管命令](#managed-commands)
 - [使用本包](#use-this-package)
 - [Client 引用](#client-references)
 - [会话媒体引用](#session-media-references)
@@ -81,6 +82,21 @@ Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以
 `session.attachment` 接收 `{ sessionId, attachment: ImageAttachmentRef }`，并把完整引用交给 `AttachmentStore.readImage()`，不读取或遍历 Session 历史。Client 通过 `session.readAttachment(ref)` 传入消息中的引用。连接身份认证和 Gateway 权限检查仍然适用；`sessionId` 为该接口的权限检查指定 Session 资源。授权通过后，处理函数不检查该 Session 是否存在，也不会仅因其不存在而返回 `session/not-found`。获准调用的身份可以读取同一存储中的任意图片，包括仅被其他 Session 引用或未被任何 Session 引用的图片。响应在把 ID、媒体类型、字节数、宽度和高度与存储字节校验后，保留传入的引用。可选的 `name` 和 `originalDimensions` 作为调用方提交的显示信息原样返回，不根据文件校验。对象缺失或无效时返回明确的附件失败。Client 的历史图片缓存按 Session 和附件 ID 保留一份结果与浏览器 URL。`readAttachment` 用 `base64ToBytes` 解码 base64 响应，返回由独立缓冲区支撑的 `Uint8Array<ArrayBuffer>`；[历史图片基准](../../../benchmarks/historical-image/README.zh.md)约束这次解码的耗时。
 
 本控制器通过 `ctx.plugin` 组合 `ArchivedSessionGate`：在 Agent 注册表、Session store 与 Workspace 注册表就绪后加载，随控制器一起释放。它的 `agent/pre-step` 监听器会拒绝为已归档会话或其子代理子孙——沿可用的 Session header 读取，从不包括 fork——提出的步骤，因此迟到的唤醒投递会让该回合以 `blocked` 收口而不发出模型请求；取消归档即为整条血缘解除门禁。Subagent runtime 另行检查保留的创建祖先，覆盖中间创建者已离线的托管后代。已归档会话仍在跑的工作由各自的 owner 通过 Workspace 注册表的归档准入（[接缝](../../workspace/workspace/README.zh.md)）报告与停止：运行中的回合由 [Agent 注册表](../../core/agent/README.zh.md)负责，所属任务由[任务注册表接缝](../../jobs/jobs/README.zh.md)负责，子代理子孙由 [Subagent](../../subagent/subagent/README.zh.md) runtime 负责，提醒由 [Schedule](../../schedule/schedule/README.zh.md) 插件负责；本控制器自己不报告任何内容。
+
+<a id="managed-commands"></a>
+## 托管命令
+
+可信所有者可以通过[托管命令账本](../../core/managed-command/README.zh.md)运行根 Session。先建立 `commandObserve`，再调用 `commandOpen`，并使用 `commandPermit` 仅回答该流提供的精确许可。这些方法要求实际经过身份验证的所有者 PeerScope。受支持的 Web 传输在经过身份验证的 HTTP 调用与 WebSocket 流之间共享该 PeerScope；复制 peer ID 或使用第二个经过身份验证的 peer 都不能替代它。持久化是控制器的可选子依赖：缺少它时普通 API 仍可用，但托管准入拒绝。每个预留绑定精确的持久化作用域与服务；卸载或替换它会撤销准入并等待所拥有的清理结束。ready 帧保留根的使用权，但不会追加输入。保留状态处于活动或不确定状态时，普通提示、队列、恢复和不兼容的激活操作会拒绝执行。
+
+`commandOpen` 在恢复、执行及等待完成的清理期间持有精确 Session 的标题服务身份（包括服务缺失的状态）。持有期间拒绝新的标题工作与手动刷新、重命名；无关 Session 保持普通行为。它在普通 Session flush 前等待已有标题工作结束，并重新检查当前权限。清理不确定时继续持有标题准入。
+
+`commandOpen` 使用现有提示和附件接收流程，并创建一条不可变消息。其请求标识来自已验证的命令引用。接受打开并不代表完成；调用方必须观察命令结果。响应丢失绝不授权重发。`commandStatus` 读取保留的精确 attachment，不启动 Agent，也不获取写入器。其他或冷身份返回 unknown，而不是无效果的证据。完整请求和结果类型见 [types.ts](src/types.ts)。
+
+该流拥有跨调用的准入权限。取消流或失去 peer 会撤销新准入，并等待接收、精确停止、托管 attachment、已恢复的子写入器以及冷准备获取的 Agent 实际结束。借用的活动 Agent 仍由原调用方拥有。`commandStop` 允许另一个当前所有者 peer 针对精确保留的命令请求清理，但该 peer 不能回答许可或替换保留状态。停止和流清理可能等待真实模型或工具生产者；abort 不是回滚证明。任何清理失败都会使根保持不可用，并使状态变为 unknown，即使此前已观察到 cut。
+
+控制器将控制队列限制为 64 帧和 64 KiB。账本的共享命令限制仍约束根和直接子项；不会另设子预算。控制帧携带许可和完成元数据，不携带消息文本或工具参数。现有授权 Session 历史仍是输出路径。直接子项的完成通过实际拥有的写入器和父级返回验证，而不是从父级空闲推断。
+
+冷打开首先读取完整保留的收件箱状态，包括被中断的 claim，并在不恢复执行的情况下拒绝待处理或未解决工作。合格准备保留步骤前拒绝检查，在获取写入器时比较完整已存前缀，并在允许步骤前连接账本。已返回子项仅恢复数据，同时检查精确 participant、Session、服务和写入器身份。第二个恢复标记或无法验证的已返回子项会拒绝。若冷 JSONL 日志末行已是恢复标记，空的正常恢复可能无法结清恢复尾部，使其保持不可用；控制器不会制造另一标记或确认。冷状态不能证明已返回子项。此类保守拒绝不会清除、修复或重放保留工作。
 
 <a id="client-references"></a>
 ## Client 引用

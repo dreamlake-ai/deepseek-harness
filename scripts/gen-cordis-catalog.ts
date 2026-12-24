@@ -1013,6 +1013,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SessionReadState: 'web-client.md',
   SessionReadAction: 'web-client.md',
   SessionReadFrame: 'web-client.md',
+  SessionTitleHold: 'session-title.md',
   SessionTitleProvider: 'session-title.md',
   SessionTitleSnapshot: 'session-title.md',
   SkillCandidate: 'skills.md',
@@ -1358,6 +1359,14 @@ export const FOUNDATION_TYPE_NAMES: ReadonlySet<string> = new Set([
 
 /** Project types deliberately documented outside the subsystems catalog. */
 export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
+  SessionCommandAddress: 'packages/api/session-controller/README.md#managed-commands',
+  SessionCommandFrame: 'packages/api/session-controller/README.md#managed-commands',
+  SessionCommandOpenRequest: 'packages/api/session-controller/README.md#managed-commands',
+  SessionCommandOpenValue: 'packages/api/session-controller/README.md#managed-commands',
+  SessionCommandPermitRequest: 'packages/api/session-controller/README.md#managed-commands',
+  SessionCommandStopRequest: 'packages/api/session-controller/README.md#managed-commands',
+  SessionCommandStopValue: 'packages/api/session-controller/README.md#managed-commands',
+  SessionCommandStatus: 'packages/api/session-controller/README.md#managed-commands',
   RemoteConfigSnapshot: 'packages/boot/remote-config/README.md',
   AnyConnectorAccountView: 'generic connector account view is owned by packages/client/ui-connector-account/README.md',
   ConnectorAccountRegistration: 'Plugins page account registration is owned by packages/client/ui-connector-account/README.md',

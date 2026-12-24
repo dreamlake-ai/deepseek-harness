@@ -3,37 +3,16 @@
  * @module
  */
 
+export type * from './wire.ts'
+import type { CommandRequestId, CommandLaunchId, OperationId, StopId, CommandRef, StopCause, TurnStart, CommandCut, PermitIdentity, PermitAnswer, StopCommandRequest, CommandPhase, StopState, CommandResult, PriorCommandState, OpenRefusal } from './wire.ts'
+
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
-
-/** Identifies one managed command. */
-export type CommandId = Branded<'CommandId'>
-/** Idempotency identity of the prompt request that opened a command. */
-export type CommandRequestId = Branded<'CommandRequestId'>
-/** Identifies one external attempt to run a command. */
-export type CommandAttemptId = Branded<'CommandAttemptId'>
-/** Identifies one controller launch. */
-export type CommandLaunchId = Branded<'CommandLaunchId'>
-/** Identifies one admitted operation inside its command. */
-export type OperationId = Branded<'OperationId'>
-/** Unguessable identity of one single-use permit. */
-export type PermitId = Branded<'PermitId'>
-/** Idempotency identity of one stop request. */
-export type StopId = Branded<'StopId'>
 /** Exact job identity owned by the jobs registry. */
 export type JobId = import('@deepseek-ai/dsh-jobs').JobId
 /** The goal package's `GoalId` brand, restated because that package is a prospective consumer of this one. */
 export type GoalId = Branded<'GoalId'>
-
-/** Closed version 1 command reference; every field takes part in equality. */
-export interface CommandRef {
-  readonly version: 1
-  readonly commandId: CommandId
-  readonly requestId: CommandRequestId
-  readonly attemptId: CommandAttemptId
-  readonly launchId: CommandLaunchId
-}
 
 /** Exact work that made an operation necessary. */
 export type OperationCause =
@@ -60,37 +39,6 @@ export type OperationSubject =
 
 /** Reported end of an operation; `lost` makes the command permanently unresolved. */
 export type OperationResult = 'done' | 'failed' | 'stopped' | 'not-started' | 'lost'
-
-/** First accepted reason for stopping a command. */
-export type StopCause = 'user-cancel' | 'lease-lost' | 'deadline-exceeded' | 'needs-human'
-
-/** Start of a turn attributed to an open operation. */
-export interface TurnStart {
-  readonly sessionId: SessionId
-  readonly startSeq: SessionSeq
-  readonly messageId: MessageId
-  readonly operationId: OperationId
-}
-
-/** One ended, attributed turn. */
-export interface CommandTurn extends TurnStart {
-  readonly endSeq: SessionSeq
-}
-
-/**
- * Durable statement that every tracked operation ended and admission was closed.
- * It says nothing about detached processes, inner model calls of external
- * agents, or any other work that was never admitted.
- */
-export interface CommandCut {
-  readonly kind: 'quiescent' | 'stopped'
-  readonly certifies: 'tracked-operations'
-  /** Last root-session position before the cut record. */
-  readonly throughSeq: SessionSeq
-  /** Every attributed turn, in start order. */
-  readonly turns: readonly CommandTurn[]
-  readonly operations: number
-}
 
 /** One ledger record; records are stored in the root session's log. */
 export type ManagedCommandRecord = { readonly ref: CommandRef } & (
@@ -167,22 +115,6 @@ export interface ChildProducerHooks {
     message: import('@deepseek-ai/dsh-session').UserMessage): Promise<void>
 }
 
-/** Effect class authorized by one permit. */
-export type PermitEffect = 'model' | 'tool' | 'job' | 'activation'
-
-/** Complete identity a permit is bound to. */
-export interface PermitIdentity {
-  readonly ref: CommandRef
-  readonly permitId: PermitId
-  readonly operationId: OperationId
-  readonly effect: PermitEffect
-}
-
-/** External authority's answer; it must repeat the complete permit identity. */
-export interface PermitAnswer extends PermitIdentity {
-  readonly allow: boolean
-}
-
 /** Why an effect was not authorized or not run. */
 export type PermitRefusal =
   | 'refused'
@@ -212,33 +144,6 @@ export interface OpenCommandRequest {
   readonly messageId: MessageId
 }
 
-/** Request to stop one exact command. */
-export interface StopCommandRequest {
-  readonly ref: CommandRef
-  readonly stopId: StopId
-  readonly cause: StopCause
-}
-
-/** Lifecycle phase; `sealed` means a cut was selected and awaits durability. */
-export type CommandPhase = 'open' | 'stopping' | 'sealed' | 'cut' | 'unresolved'
-
-/** Command state after a stop request; `cut-sealed` means a cut was selected but may not be durable yet. */
-export type StopState = 'wrong-command' | 'stopping' | 'cut-sealed' | 'cut' | 'unresolved'
-
-/** Why a command can never be reported as completed. */
-export type UnresolvedCode =
-  | 'capacity-exceeded'
-  | 'append-failed'
-  | 'flush-failed'
-  | 'operation-lost'
-  | 'work-unsettled'
-  | 'aborted-externally'
-
-/** Terminal command result. A cut appears only after its own record was flushed. */
-export type CommandResult =
-  | { readonly state: 'cut'; readonly cut: CommandCut; readonly cutSeq: SessionSeq; readonly durable: true }
-  | { readonly state: 'unresolved'; readonly code: UnresolvedCode }
-
 /** Why an operation, turn, or hold was not admitted. */
 export type AdmissionRefusal = 'sealed' | 'deadline-exceeded' | 'unresolved' | 'unattributed' | 'duplicate'
 
@@ -256,21 +161,6 @@ export type TurnAdmission =
 export type HoldAdmission =
   | { readonly admitted: true; readonly release: () => void }
   | { readonly admitted: false; readonly code: AdmissionRefusal }
-
-/** Prior state recovered from stored records; it retains only the last command's reference. */
-export type PriorCommandState =
-  | { readonly state: 'none' }
-  | { readonly state: 'cut'; readonly ref: CommandRef; readonly cut: CommandCut }
-  | { readonly state: 'unresolved'; readonly ref: CommandRef; readonly abandoned: boolean }
-
-/** Why a root refused to open a command. */
-export type OpenRefusal =
-  | 'busy'
-  | 'prior-unresolved'
-  | 'duplicate-request'
-  | 'request-conflict'
-  | 'deadline-exceeded'
-  | 'unresolved'
 
 /** Wall clock, monotonic clock, and one-shot timer. */
 export interface CommandClock {
