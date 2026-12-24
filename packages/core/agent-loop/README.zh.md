@@ -53,6 +53,8 @@ const handle = await ctx.agents.create({
 
 -----
 
+实时步骤恢复保留每个已启动根工具调用的预留消息 ID，包括结果在提交前追加失败的情况。若异常前结果已提交，不会再次追加。预留属于确切的 Agent、Session、turn 和 step；冲突预留会拒绝恢复。没有实时预留的调用及崩溃恢复仍使用原有保守修复身份。仅有实时预留既不是持久结果，也不能证明工具没有产生效果。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 

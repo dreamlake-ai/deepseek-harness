@@ -100,6 +100,19 @@ Historical `stat` and `list` revisions require metadata work proportional to the
 
 -----
 
+### Exact live durability receipts
+
+`durableLog(session)` uses the existing single writer, not an independent readback. A view requires that writer to be bound by Session publication or a routed live event. Acknowledgement drains buffered events, waits for file synchronization and any torn-tail repair, and rechecks writer ownership before returning. It certifies only the unbroken live range from the exact Session object, never inherited rows or externally appended replacements. Both `none` and `zstd` use the same logical row bytes; compression does not change the receipt.
+
+<a id="bounded-original-row-scans"></a>
+### Bounded original-row scans
+
+After a successful owning acknowledgement, `entries({ signal })` reads original rows without another flush, repair, or write. It validates current physical framing and installed event-local data without retaining a history array; full history relationships belong to normal Session restoration. Callers must perform the normal restore and journal validation required for effects; this iterator is not restored-Session authority. Required unknown events refuse, including an unregistered managed-command discriminator. Exhaustion is required for whole-scan validation; after joining the reader, completion also requires the same current artifact selection. A new generation, opposite compression, or duplicate project artifact suppresses completion even if the original file is unchanged. Early return joins the file and public zstd decoder; its prefix is not effect authority.
+
+Each scan permits at most 64 MiB physical bytes, 4 MiB total plaintext, 8,192 rows including the header, a 64 KiB header, and 65,536 compressed frames. Header, ordinary, inherited and managed bytes all count before decode or JSON parsing. The zstd window is limited to 4 MiB. Reads use 16 KiB chunks and require a repository-supported Node zstd runtime. These conservative limits may refuse histories accepted by normal readers. Any source identity or metadata change during the scan, including an append, refuses completion. After writes settle, obtain a new owning acknowledgement and start a fresh scan; a failed scan never repairs or retries itself.
+
+`recoveryEntries({ signal })` covers the idle restore case before any new live event can be acknowledged. The announced Session must match its owning write handle’s already materialized cursor, with a held lease and no pending mutation, drain, buffered row, or physical tail repair. A rejected queued mutation permanently disables recovery reads for that handle, even if a later barrier succeeds; ordinary writes and live acknowledgement keep their existing behavior. Every queued mutation or new drain advances a monotonic epoch, including a no-op barrier. The reader checks that epoch, exact source, Session sequence and cursor before reading, before each yield and after completion. It performs no write or implicit repair and uses the same original-row reader, selection checks, limits and joined cancellation as `entries`. The caller must first complete normal restore; an early prefix or refused scan does not authorize effects.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

@@ -28,6 +28,7 @@ Use the core packages to build or extend an agent that records durable session h
 | [`session/`](session/README.md) | Session definitions: event and header types, the `Session` and `SessionStore` interfaces, type guards, validators, and pure functions | library — no ctx key |
 | [`session-data/`](session-data/README.md) | Session data layer: read-only and writable Session views, incremental state maps, and the abstract data service | `ctx.sessionData` |
 | [`session-store/`](session-store/README.md) | The session store: creates, forks, and flushes live sessions, whose append-only event logs every agent's history derives from | `ctx.sessions` |
+| [`managed-command/`](managed-command/README.md) | Opt-in bounded command accounting, exact writer acknowledgement, and root job completion joins | library — no ctx key |
 | [`system-prompt/`](system-prompt/README.md) | System-prompt assembly from ordered sections, tool schemas, and variables | `ctx.systemPrompt` |
 | [`tools/`](tools/README.md) | The tool registry and guarded execution pipeline the loop dispatches through | `ctx.tools` |
 | [`tool-registry-native/`](tool-registry-native/README.md) | Native root tool registry: direct function calls with scoped tools and bounded batch execution | registers root on `ctx.tools` |

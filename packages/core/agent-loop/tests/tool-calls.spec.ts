@@ -698,6 +698,8 @@ describe('tool-call scheduler: failure quiescence', () => {
     ])
     const ctx = await harness(adapter)
     onTestFinished(() => ctx.fiber.dispose())
+    const reserved = new Map<string, string>()
+    ctx.on('tools/result-reserved', (r) => { reserved.set(r.callId, r.messageId) })
     const executed: string[] = []
     ctx.tools.register(defineContentToolFixture({
       name: 'p', description: 'exclusive', parameters: { id: { type: 'string', required: true } },
@@ -737,6 +739,11 @@ describe('tool-call scheduler: failure quiescence', () => {
     const failedEvents = events(agent)
     const calls = failedEvents.filter(event => event.type === 'tool/call')
     const results = failedEvents.filter(event => event.type === 'tool/result')
+    for (const result of results) {
+      const id = reserved.get(result.data.message.toolCallId)
+      if (id !== undefined) expect(result.data.message.id).toBe(id)
+    }
+    expect(reserved.has('c2')).toBe(phase !== 'execution-mode')
     expect(executed).toEqual(phase === 'complete' ? ['1', '2'] : ['1'])
     expect(results.map(event => [event.data.message.toolCallId, event.data.error?.code])).toEqual([
       [brandString<ToolCallId>('c1'), undefined],

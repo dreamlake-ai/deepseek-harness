@@ -5,6 +5,9 @@
 /session-persistence:
   en: c75234e47bfebe99
   zh: 83c90d7078a6852e
+/session-persistence/sessiondurablelog-and-sessiondurableack:
+  en: 6e9e8377dd827535
+  zh: 4ed2b0df75d6ea56
 /session-persistence/sessionhandle-one-open-channel-onto-a-stored-session:
   en: 283765de86ff454d
   zh: ef8fcf55a3071243

@@ -1,8 +1,9 @@
 /** Scoped tool contributions routed to the selected root registry, which answers lookups and dispatch. @module */
+import { errorMessage } from '@deepseek-ai/dsh-error'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { AnonymousEntries, NamedEntries, ScopedLayers, scopeOf, scopeChainOf } from '@deepseek-ai/dsh-scope'
+import { AnonymousEntries, NamedEntries, ScopedLayers, scopeOf, scopeChainOf, scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
 import type { AssembleContext } from '@deepseek-ai/dsh-system-prompt'
 import { ToolRegistryUnavailableError } from './registry.ts'
@@ -575,7 +576,16 @@ export class ToolsService extends Service implements ToolRegistry {
         return new ToolNotFoundError(exec.name, [...new Set(callable.map(entry => entry.name))])
       },
     })
-    return executeToolBatch(input, pipeline)
+    return executeToolBatch(input, pipeline, (reservation) => {
+      const report = (error: unknown) => { this.ctx.logger.warn(`tools/result-reserved observer failed: ${errorMessage(error)}`) }
+      const callbacks = this.ctx.events.dispatch('emit', [scopeTarget(this, reservation.agent), 'tools/result-reserved', reservation])
+      for (const callback of callbacks) {
+        try {
+          const returned: unknown = callback(reservation)
+          void Promise.resolve(returned).catch(report)
+        } catch (error: unknown) { report(error) }
+      }
+    })
   }
 
   /**

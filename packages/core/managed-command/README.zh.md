@@ -1,0 +1,99 @@
+---
+description: "面向运行时集成者的有界受管命令记账、许可与因果恢复。"
+kind: "package-library"
+---
+
+# @deepseek-ai/dsh-managed-command
+
+[English](README.md) | 中文
+
+<a id="summary"></a>
+## 概述
+
+为显式组合中的根 Agent 记录有界命令、许可与完成证据。通过 `ManagedCommandRoot` 使用日志，或在常规恢复后附加确切 Agent 与所属写入器。未解决的历史拒绝新命令；此库不启用运行时配置，也不证明未纳管后代已经结束。
+
+<a id="table-of-contents"></a>
+## 目录
+
+- [Use this package](#use-this-package)
+- [Recover exact records](#recover-exact-records)
+- [Owning persistence](#owning-persistence)
+- [Create the root journal](#create-the-root-journal)
+- [Attach a foreground Agent](#attach-a-foreground-agent)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+<a id="use-this-package"></a>
+## 使用本包
+
+`ManagedCommandRoot` 接纳一个具有确切截止时间的命令根。操作和已归属轮次会使其保持未完成；后继必须在父操作结算前被接纳。副作用需要外部授权方提供的一次性许可。成功切点要求所有操作已结算、轮次已结束且持久化刷新成功。证据失败或缺失时保持未解决；放弃记录仅用于诊断，不授予新的执行权。
+
+每个命令的固定上限为 2,048 个已接纳操作、256 个归属轮次、64 个未完成许可、8,192 条账本记录和 4 MiB 编码证据。许可等待最多五秒，且不超过剩余命令期限。超限会关闭接纳并中止受管工作，不确认完成。
+
+<a id="recover-exact-records"></a>
+## 恢复确切记录
+
+`createPriorCommandRecovery()` 增量接收可信的已解码记录。`createEncodedPriorCommandRecovery()` 则接收完整的原始 UTF-8 条目，在解析前统计字节，并验证必需的闭合 `managed-command/record` 信封。两者与批量辅助函数使用同一个归约器。仅在输入末尾通过验证后调用 `finish()`；条目之间未结束的命令不代表文件结束结果。接收结果为 `done: true` 时应立即停止拉取。已验证切点允许重置下一个命令的计数器；未解决命令永远不会允许重置。
+
+编码读取器要求精确的 `{type, seq, time, data}` 加 LF、严格递增的根序号，以及紧邻切点条目之前的 `cut.throughSeq`。普通根事件可以占用序号间隙。持久化迭代器必须在转交受管行之前执行自己的物理及全行扫描限制。当前 V4 目录已注册此必需判别标签。旧构建会将其作为未知必需事件拒绝；它不可忽略，也无需新的物理格式版本。生产者许可钩子仍是独立的集成义务。
+
+<a id="owning-persistence"></a>
+## 所属持久化
+
+[Session 持久化](../../session/session-persistence/README.zh.md) 提供可选的精确写入器确认及有界原始行。只有耗尽迭代器后才能将重放视为完整；若未解决证据使恢复停止，应返回迭代器。单个已产出的行不确认尚未读取的后缀。保守的 JSONL 扫描会拒绝来源变化，包括并发追加；写入稳定后应取得新的所属确认并开始新扫描。
+
+<a id="create-the-root-journal"></a>
+## 创建根日志适配器
+
+完成常规持久化数据恢复与 SessionStore 准备后，刷新普通的分离后缀，进入并公布确切的 Session。在没有运行中 Agent 接纳工作的情况下，调用 `await createSessionCommandJournal(session, persistence, { signal })`。`ready` 结果包含恢复的先前状态及其 `journal`；将两者传给 `ManagedCommandRoot`。`unresolved` 结果不含日志适配器，包括存在放弃记录的情况。缺少恢复支持、历史格式错误、取消或所有权变化都会拒绝。此适配器既不实体化也不修复存储。常规完整历史恢复仍须先于有界受管扫描，其内存消耗不受该扫描上限约束。
+
+适配器使用所属写入器的原始字节与同一个增量归约器。只有耗尽且未变化的扫描才能返回 ready；未解决前缀会返回并等待迭代器关闭，不扫描其尾部。`encodedBytes` 准备一个不可变事件，随后 `append` 仅消耗该确切候选一次。重复测量、传入另一记录，或序号及挂接关系变化都会拒绝，不追加受管记录。只有同一个写入器确认确切的已捕获末尾且 Session 未变化时，`flush` 才成功。待定或失败证据不能确认切点。取消适用于恢复及后续日志操作。
+
+仅此根 Session 参与。外部 Session 引用与子激活均被拒绝；分叉祖先关系本身不会纳入子写入器。适配器假设现有写入器及租约遵守协作式所有权，最终检查后仍有有限竞争窗口。切点确认的是被跟踪的根操作，而非未跟踪生产者、分离后代、整个运行时静止，或释放仍有未跟踪工作的写入器之权限。公共命令端点及生产者接纳必须在副作用之前满足这些额外义务。
+
+## Attach a foreground Agent
+
+`await attachManagedAgentRoot(ctx, agent, { clock, authority, assertCurrent, signal })` 在正常完整恢复并公布 writer 后，绑定准确注册的根 Agent 和 Session。绑定通过 `runMaintenance` 独占真正的空闲阶段；Agent 忙碌、收件箱非空、writer 缺失或历史未解决都会拒绝。可信宿主提供同步 `assertCurrent` 检查和许可授权方，两者都没有默认值。恢复期间取消会等待 reader 退出。绑定后，取消信号关闭准入并停止已拥有的效果；独立的 journal 信号仍可用于记账，直到 disposal 完成所有等待。
+
+用准确的起始消息 ID 和截止时间调用 `handle.open(request, message)`。句柄在投递前复制并冻结消息；重复或冲突请求绝不重新投递。它只暴露命令引用和已等待完成的结果，不暴露原始 ledger 准入或结算能力。`answerPermit` 接受准确的一次性答复；`stop` 必须指定完整命令引用。`observe` 要求当前所有权。释放 Agent 或宿主前必须等待 `dispose()`：它关闭准入，等待重叠的 open、真实 Agent driver、取消和 guard disposer，再移除监听器。永不结束的协作回调会阻止等待完成；超时不会丢弃其所有权。
+
+每次托管模型或工具准入，都要求当前 Agent、Session、发起 Agent、确切归因的 turn，以及申请许可前的准确 owning durability acknowledgement。工具还要求存在开放的根 `tool/call` 身份；嵌套调度继承该根调用。最后的同步 starter 重新检查这些身份和权限，消耗许可，并原样返回效果结果。非托管 Agent 保持普通行为。在此专用宿主中，无 Agent 的调用因缺乏根归因而拒绝。
+
+发布监听器只复制不可变事实，从不在 Session 发布期间追加 ledger。FIFO 最多容纳 8,192 个排队事实和 4 MiB 的排队编码事实；每条命令还最多接受 2,048 次根工具调用发布。超限或无法解释的输入会使绑定永久不可继续并取消效果，而不是把会被容纳的监听器异常当作否决机制。结算前排空事实并核对 driver、disposer 和 inbox；两次 cut acknowledgement 都重新检查当前权限。acknowledgement 期间发生并发变化会拒绝，而不会静默重试准入。
+
+### Root jobs and completion inputs
+
+存在 `ctx.jobs` 时，绑定要求其提供确切 Agent 准入能力；已安装但不支持该能力的旧实现会拒绝绑定。未安装 jobs 的宿主保持前台模式。托管服务拥有此注册，并拒绝后续替换提供者。作业生产者必须使用确切所有者和创建工具调用，通过 `startAdmitted` 启动。每个作业拥有独立 ledger 操作、owning acknowledgement 和一次性 job 许可。同步 `start` 无法绕过注册。取消、许可拒绝和启动错误不会丢弃排队或执行中工作的所有权。
+
+工具批次在调度前预留根结果消息 ID。仅捕获通知不授予权限：托管服务验证确切调用，在 owning acknowledgement 和作业许可前登记每个作业的后继交付。最终 `tool/result`（包括实时恢复错误）必须以该身份提交。命令等待真实原始生产者、输出泵最终排空和该 Session 的 owning acknowledgement，再结算交付并选择 cut。这记录工具完成，不声称任意工具输出准确描述作业。
+
+停止立即关闭准入。只有确切结果提交且原始工作汇合后，才能结算预先登记的结果交付；不会虚构消息 ID 或重新打开准入。发布缺失或冲突、acknowledgement 失败、取消不确定、输出或记录丢失、可能产生效果后的启动异常，都会使命令保持未解决。没有已验证 managed cut 的崩溃恢复不能重建丢失的实时预留。永不汇合的回调继续阻止 disposal。
+
+作业在申请 job 许可前登记结果和通知后继。已汇合控制器只能通过本地一次性当前权限检查发布预先分配的不可变输入；这不是新增的外部许可效果。后续每次模型或工具调度仍需原有托管许可。只有起始输入及确切预分配的通知能锚定 turn。即使多个输入共享 turn，服务也会分别保留到真实 user-message 提交及 turn 结束。
+
+通知回执确认所属 writer 的确切事件；后续无关事件正在写入时，可覆盖已确认前缀，但最终 cut 仍要求稳定的完整记账。收集票据不能阻塞其所依赖结果的工具。收集失败或插入不确定时保持未解决，不分配新消息 ID 或重发。停止仅在发布器从未进入且确切输入缺席时，才能结算未使用通知；已插入输入需要取消或已认领 turn 的证据。准入关闭后才开始 turn 的唤醒，若无法归因则保持未解决。原始作业、通知票据、driver 转换和 guard 释放必须全部汇合才能 cut；空闲状态本身不足以证明完成。
+
+## Model Experience
+
+通过常规循环和 `tool-jobs` 间接影响模型：它们呈现输入与结果，本库仅对确切身份和完成状态记账。
+
+#### KV Cache effect
+
+受管日志行不进入模型可见内容，也不重写已有提示前缀。正常输入与结果的选择及顺序由循环和通知控制器负责。
+
+## Known Limitations and Deferred Work
+
+- 此绑定组合前台模型和工具调度、已准入根作业及其完成输入。shell/terminal 生产者迁移、goal 和 child producer 尚未接入。生产宿主在宣布通用托管命令可用前，必须接入这些 producer；删除工具不能代替接入。没有公共 controller 或 runtime profile 安装此绑定。它不构成已安装运行时的资格验证，也不保证后代进程隔离。
+
+- cut 证明已跟踪工作结束，包括失败或停止的工作；它不是回答成功或无效果凭证。提示已投递或效果 starter 已进入之后的失败，仍可能已产生效果。若停止的 turn 尚未完成持久归因，会保守地保持未解决。不可继续的绑定不能打开后继命令。再次绑定需要正常关闭并恢复，不能扫描已写入实时事件的前缀。现有 writer 依赖协作所有权；最终同步检查仍有有限竞争窗口，无法约束恶意进程内插件或未跟踪的分离工作。
+
+<a id="dev-note"></a>
+### 开发备注
+
+<details>
+<summary>维护者上下文</summary>
+
+无。
+
+</details>

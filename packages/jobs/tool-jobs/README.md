@@ -67,6 +67,12 @@ An agent whose composition loads no `tool-jobs` cannot start background work: th
 
 -----
 
+### Managed completion delivery
+
+For managed owners, the registry calls the joined completion controller directly. Its FIFO retains at most 2,048 tickets; canonical inputs are additionally bounded by the managed command's 4 MiB limit. The controller uses the preissued identity and passes publication through current managed authority. Waiter release, kill requests and output-map removal are not delivery evidence. `job_output` and `job_kill` register collection without awaiting their own future result; exact successful result publication and owning acknowledgement settle collection. Failed or unknown collection remains unresolved. Ordinary wake budgets, inline output and steering policy remain unchanged.
+
+Stopping prevents new wakes. A never-entered notice can be accounted as not started; a queued or claimed notice requires exact retained cancellation or attributed-turn evidence. Controller disposal closes enqueue and joins captured tickets. Removed jobs release controller notice markers; managed settlement markers prevent any ordinary fallback before that retirement. A callback that never joins retains ownership; no timeout discards it.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

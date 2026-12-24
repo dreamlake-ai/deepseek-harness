@@ -1072,6 +1072,29 @@ A tool was registered or unregistered, a registry inclusion changed, a scoped re
 
 Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
 
+<a id="toolsdispatch-admission--parallel"></a>
+
+#### `tools/dispatch-admission` — parallel
+
+Collect final guards after around-dispatch wrappers and before the tool body. Every listener joins; final guards must invoke their starter synchronously once. Started bodies join before guard disposal, including when a guard throws afterward. Scope-filtered by the calling Agent, like tools/execute.
+
+```ts cordis-catalog
+/**
+ * Collect final guards after around-dispatch wrappers and before the tool body.
+ * Every listener joins; final guards must invoke their starter synchronously once.
+ * Started bodies join before guard disposal, including when a guard throws afterward.
+ * Scope-filtered by the calling Agent, like tools/execute.
+ * @param exec - exact invocation with original caller cancellation retained.
+ * @param install - registers a guard only while listener collection is open.
+ * @mode parallel
+ */
+'tools/dispatch-admission'(this: Scoped<ToolsService>, exec: ToolDispatchExecution, install: (guard: DispatchGuard) => void): void | Promise<void>
+```
+
+Types: [DispatchGuard](llm-streaming.md) · [Scoped](scope.md)
+
+Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
+
 <a id="toolsexecute--waterfall"></a>
 
 #### `tools/execute` — waterfall
@@ -1190,6 +1213,28 @@ Observe the frozen, lossless-JSON final outcome. Listener failures are contained
 ```
 
 Types: [Scoped](scope.md)
+
+Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
+
+<a id="toolsresult-reserved--emit"></a>
+
+#### `tools/result-reserved` — emit
+
+Observe a logged root call's reserved result identity before policy or dispatch. Capture synchronously; this notification grants no authority and is not a commit. Observer failures are contained. Effect owners must check their captured identity again at final admission; asynchronous observation cannot authorize a starter.
+
+```ts cordis-catalog
+/**
+ * Observe a logged root call's reserved result identity before policy or dispatch.
+ * Capture synchronously; this notification grants no authority and is not a commit.
+ * Observer failures are contained. Effect owners must check their captured identity
+ * again at final admission; asynchronous observation cannot authorize a starter.
+ * @param reservation - frozen identity with the exact owning Agent, Session and call event.
+ * @mode emit
+ */
+'tools/result-reserved'( this: Scoped<ToolsService>, reservation: Readonly< { agent: Agent; session: Session; turn: number; step: number; callId: ToolCallId; callSeq: SessionSeq; messageId: MessageId } >, ): undefined
+```
+
+Types: [Agent](core.md) · [MessageId](llm-streaming.md) · [Scoped](scope.md) · [Session](session.md) · [SessionSeq](session.md) · [ToolCallId](core.md)
 
 Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
 <!-- END GENERATED cordis-surface -->

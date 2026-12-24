@@ -18,11 +18,12 @@ import type {
   RequestFinishAction,
 } from '@deepseek-ai/dsh-agent'
 import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
-import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmCallConfig, Message, MessageId, ToolCallId, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
 import {
   LlmError,
   createAssistantMessage,
   createDeveloperMessage,
+  freezeMessage,
   errorChain,
   markAgentLoopRequest,
 } from '@deepseek-ai/dsh-llm'
@@ -353,6 +354,14 @@ export class ReactLoopAgent implements Agent {
         this.session.append('step/start', { turn, step })
         phase.step = step
         const toolRecovery = new ToolCallRecovery()
+        const reservedResults = new Map<ToolCallId, MessageId>()
+        let reservationConflict = false
+        const stopReservations = this.ctx.on('tools/result-reserved', (reservation) => {
+          if (reservation.agent !== this || reservation.session !== this.session
+            || reservation.turn !== turn || reservation.step !== step) return
+          if (reservedResults.has(reservation.callId)) { reservationConflict = true; return }
+          reservedResults.set(reservation.callId, reservation.messageId)
+        })
         const stopRecovery = this.ctx.on('session/event', (session, event) => {
           if (session === this.session) toolRecovery.observe(event)
         })
@@ -365,8 +374,13 @@ export class ReactLoopAgent implements Agent {
           if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
         } catch (error: unknown) {
           try {
+            if (reservationConflict) throw /* plain-error: One tool call must have exactly one live result identity. */ new Error('Conflicting live tool-result reservations')
             for (const event of toolRecovery.results()) {
-              this.session.append('tool/result', event.data, {
+              const messageId = reservedResults.get(event.data.message.toolCallId)
+              const data = messageId === undefined ? event.data : {
+                ...event.data, message: freezeMessage({ ...event.data.message, id: messageId }),
+              }
+              this.session.append('tool/result', data, {
                 surfaceOp: 'append',
                 ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
               })
@@ -377,6 +391,7 @@ export class ReactLoopAgent implements Agent {
           throw error
         } finally {
           stopRecovery()
+          stopReservations()
           this.session.append('step/end', { turn, step })
         }
         signal.throwIfAborted()

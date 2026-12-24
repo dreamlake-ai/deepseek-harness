@@ -7,7 +7,8 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { SessionDurableLog } from './durable-log.ts'
 import type { SessionHandle, SessionAccess } from './handle.ts'
 import type { SessionLocation } from './errors.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
@@ -15,6 +16,7 @@ import type { SessionPersistenceRevision } from './revision.ts'
 // Re-export the metadata vocabulary so Consumers import it from the Service Definition.
 export type { SessionHeader } from '@deepseek-ai/dsh-session'
 export { SessionPersistenceRevision } from './revision.ts'
+export type { SessionDurableAck, SessionDurableLog } from './durable-log.ts'
 export type {
   SessionAccess,
   SessionHandle,
@@ -26,6 +28,7 @@ export type {
 export {
   SessionAlreadyExistsError,
   SessionAlreadyOwnedError,
+  SessionDurableLogError,
   SessionFormatUnsupportedError,
   SessionHandleClosedError,
   SessionOwnershipLostError,
@@ -34,7 +37,7 @@ export {
   SessionReadOnlyError,
   sessionFormatVersionRefusal,
 } from './errors.ts'
-export type { SessionLocation } from './errors.ts'
+export type { SessionDurableLogErrorCode, SessionLocation } from './errors.ts'
 export {
   SESSION_FORK_INHERITED_COUNT_MISMATCH,
   assertContiguous,
@@ -257,6 +260,19 @@ export abstract class SessionPersistence extends Service {
    *   remaining handles still flush.
    */
   abstract flush(): Promise<void>
+
+  /**
+   * Obtain the durability view of the writer that stores this live Session's
+   * published events. The view stays bound to that writer and Session object;
+   * its operations refuse once the writer starts closing. A backend that does
+   * not support acknowledgement inherits this implementation.
+   * @param _session - the live Session object, matched by identity rather than id.
+   * @returns the view, or `undefined` when the backend does not support it or
+   *   no open writer in this service instance is bound to this exact object.
+   */
+  durableLog(_session: Session): SessionDurableLog | undefined {
+    return undefined
+  }
 
   /**
    * Observe one stored session without reading its event log or taking

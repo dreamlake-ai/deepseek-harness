@@ -58,6 +58,16 @@ Any preflight rejection leaves no job id or registered work. The seam exports `J
 
 -----
 
+`attachAdmission(owner, admission)` installs an effect-scoped, exact-Agent admission port. A provider that does not implement it refuses attachment. While attached, synchronous `start` refuses that owner with `JOB_ADMISSION_REQUIRED`; ordinary owners retain synchronous behavior. A managed initiating Agent cannot bypass admission by omitting ownership or naming another owner. `startAdmitted(spec, signal)` reserves a registry-issued ID and snapshots registration inputs before awaiting the port. It rechecks owner, controller, capacity, cancellation and attachment before a single synchronous starter. The port must return its exact ID without deferring or duplicating the starter. A throw after entry is `JOB_START_UNKNOWN`, including when the producer never returned hooks; retain ownership and do not resend.
+
+The port receives a completion receipt containing any captured `JobExecution`. Its `joined` promise waits for the raw producer and final output-pump drain, and rejects failed recording, rejected producer completion, failed output or cancellation uncertainty. Forced terminal projections and released waiters do not join those resources. Detachment keeps synchronous refusal while admission or captured work is pending, and indefinitely when its outcome is uncertain. The trusted admission owner reserves the selected successor delivery before settling the job; registry events cannot authorize effects.
+
+### Joined completion controllers
+
+Managed jobs require one scoped `attachController(name, completion)` port. The registry issues the notice message ID before admission and retains the original Agent. `JobAdmissionRequest.completion` joins the selected controller separately from raw work and cannot be awaited inside admission. Direct `enqueue` returns a joined decision. The admission request carries its preissued completion ticket, resolved only after the selected controller settles and its exact retained receipt is validated. Synchronous `settled` events remain observations; their transient managed marker forbids ordinary notice fallback even after early controller rejection. `publishCompletion` accepts the exact preissued input and returns the admission owner's retained receipt. `trackCollection` returns a nonblocking ticket: a tool must return before its own result can be committed. Durable receipts cover the exact insertion, successful collector result, or cancellation accounting and owning writer acknowledgement; they do not certify model consumption. Ordinary receipts explicitly carry no durability claim.
+
+A rejected, closing or fabricated controller result calls `refuseCompletion`, which retains unresolved evidence, closes managed admission and wakes joins without appending or completing a permit. Unknown publication cannot be resent. Only `JobError.ordinaryNoEffect` from an ordinary capacity/controller preflight allows foreground fallback; managed refusals, cancellation and any starter-entry error do not.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

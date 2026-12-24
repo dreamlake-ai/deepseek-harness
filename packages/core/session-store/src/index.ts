@@ -161,6 +161,26 @@ export function appendPluginRecord<K extends Extract<keyof PluginRecordMap, Plug
   return commitPluginRecord(session as Session, type, data)
 }
 
+/** One finished event envelope awaiting its single commit; see {@link SessionStore.prepareAppend}. */
+export interface PreparedSessionAppend<T extends SessionEventType = SessionEventType> {
+  /** Deeply frozen event with its final `seq` and `time`; the log receives this exact object. */
+  readonly event: SessionEvent<T>
+  /**
+   * Append {@link event} through the Session's ordinary commit. The first call
+   * consumes the preparation, whether it succeeds or throws.
+   * @returns the same object as {@link event}.
+   * @throws before the log changes or any listener runs when the preparation
+   *   was already consumed, when the Session's store attachment changed, when
+   *   another append took the prepared sequence number, or when the call
+   *   reenters another append's publication.
+   */
+  commit(): SessionEvent<T>
+}
+
+/** Module-private access to {@link Session}'s append preparation, assigned once by its static block. */
+let prepareAppend: <T extends SessionEventType>(session: Session, type: T, data: SessionEventMap[T]) => PreparedSessionAppend<T>
+
+
 /**
  * Read one committed event as a plugin record. The V3-to-V4 format edge also
  * renames each unknown ignorable V3 event into the `plugin:` namespace, so an
@@ -427,6 +447,37 @@ export class Session implements SessionInterface {
 
   static {
     commitPluginRecord = (session, type, data) => session.#appendRecord(type, data)
+    prepareAppend = (session, type, data) => session.#prepareAppend(type, data)
+  }
+
+  /**
+   * Build one candidate for {@link SessionStore.prepareAppend}, its only caller.
+   * @param type - event type outside the model-visible surface.
+   * @param data - JSON payload, snapshotted before the candidate is built.
+   * @returns the frozen candidate and its single-use commit.
+   */
+  #prepareAppend<T extends SessionEventType>(type: T, data: SessionEventMap[T]): PreparedSessionAppend<T> {
+    this.publicationEntry()
+    const snapshot = snapshotAppend(type, data, undefined, `session event "${type}"`)
+    // Payload getters can append to or detach the Session while the snapshot is read.
+    const entry = this.publicationEntry()
+    const event = createAppendEvent(snapshot, SessionSeq(this.log.length))
+    let consumed = false
+    return Object.freeze({
+      event: event as SessionEvent<T>,
+      commit: () => {
+        if (consumed) throw new HarnessError(`prepared session event "${type}" at seq ${event.seq} was already consumed`, 'SESSION_PREPARED_APPEND_CONFLICT')
+        consumed = true
+        if (this.publicationEntry() !== entry) {
+          throw new HarnessError(`prepared session event "${type}" at seq ${event.seq} is stale: the session's store attachment changed`, 'SESSION_PREPARED_APPEND_CONFLICT')
+        }
+        if (this.log.length !== event.seq) {
+          throw new HarnessError(`prepared session event "${type}" at seq ${event.seq} is stale: the session is at seq ${this.log.length}`, 'SESSION_PREPARED_APPEND_CONFLICT')
+        }
+        this.commit(event, entry)
+        return event as SessionEvent<T>
+      },
+    })
   }
 
   /**
@@ -616,6 +667,26 @@ export class Session implements SessionInterface {
  * a session published outside that lifecycle persists nothing.
  */
 export class SessionStore extends Service implements SessionStoreInterface {
+  /**
+   * Build the exact event a later append will commit, so a caller can measure or
+   * encode the final envelope first. Preparation neither changes the log nor
+   * reserves the sequence number: a stale preparation is refused, never
+   * renumbered or given a new time. `time` records the preparation, not the commit.
+   * @param session - the Session whose next event is prepared.
+   * @param type - event type outside the model-visible surface.
+   * @param data - JSON payload, snapshotted before this function returns.
+   * @returns the frozen event and its single-use commit.
+   * @throws when the Session cannot currently append or `data` is not a valid,
+   *   losslessly JSON-serializable payload for `type`.
+   */
+  static prepareAppend<T extends Exclude<SessionEventType, SurfaceEventType>>(
+    session: SessionInterface,
+    type: T,
+    data: NoInfer<SessionEventMap[T]>,
+  ): PreparedSessionAppend<T> {
+    return prepareAppend(session as Session, type, data)
+  }
+
   private store = new Map<SessionId, SessionEntry>()
   private readonly projections: SessionMessageProjection[] = []
 

@@ -54,7 +54,7 @@ The limit counts the exact owner's `running` and `stopping` records; all unowned
 
 ### Lifecycle
 
-Jobs belong to their owner and backend, not to the producer tool, so producer or controller reloads do not stop them. When an agent that owns jobs is disposed, its jobs are cancelled, their producers awaited, and their snapshots removed; service disposal does the same for every remaining job. A cancellation that throws during teardown force-fails the record and warns that the work may be orphaned, so teardown never deadlocks.
+Jobs belong to their owner and backend, not to the producer tool, so producer or controller reloads do not stop them. When an agent that owns jobs is disposed, its jobs are cancelled, their producers awaited, and their snapshots removed; service disposal does the same for every remaining job. A cancellation that throws during teardown force-fails the record and warns that the work may be orphaned, so ordinary teardown can finish. Managed teardown still retains and joins raw work.
 
 ### Session timing records
 
@@ -67,6 +67,12 @@ Lifecycle facts are appended synchronously at the registration or settlement com
 Starting work fails without a controller that serves the owner — loading `dsh-tool-jobs` attaches one, and `start()` otherwise refuses with a message naming it. Refusals are `JobError` instances: `JOB_CONTROLLER_UNAVAILABLE`, `JOB_LIMIT_REACHED`, `JOB_OWNER_NOT_LIVE`, `JOB_NOT_FOUND`, and `JOB_FOREIGN_SESSION`; an owned registration without the agent registry throws `JOB_OWNER_REGISTRY_UNAVAILABLE`. A wait whose signal aborts rejects with an error named `AbortError`. A producer cancel that returns without settling `done` stays indistinguishable from a slow stop and can stall teardown while holding one capacity slot. Live registry records disappear when the harness process exits; persisted lifecycle events remain.
 
 -----
+
+The local provider implements exact-Agent `attachAdmission` and awaited `startAdmitted`. Pending IDs count toward the owner limit, and queued metadata is captured before admission awaits. The one-use starter is available only during the synchronous gate call. Raw producer completion and the pump join are retained independently of the visible job record. A throwing teardown cancel can still force-fail that record, but cannot remove it before raw joins or resolve the raw join or release managed ownership. Failed output reads or lifecycle recording make the raw join uncertain. Ordinary owners keep their existing synchronous start, output and teardown behavior.
+
+### Retained notice ownership
+
+Managed startup captures one compatible scoped completion controller and a preissued message identity before awaiting admission. Raw producer/pump joins and controller tickets are separate; owner and service disposal join both before dropping records. A forced terminal projection cannot release a managed join. Controller replacement never adopts a same-ID Agent, and a returned receipt must be the exact object retained by the admission port. Pending or uncertain completion keeps synchronous admission refused. Completed durable receipts are released after the public job is removed and raw/controller work joins. Unknown receipts remain until owner disposal; disposal releases the joined owner references. Ordinary one-argument controllers retain their existing event delivery.
 
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
