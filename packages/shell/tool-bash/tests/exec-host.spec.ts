@@ -21,7 +21,7 @@ import ExecHostRegistry, {
   type ExecHostHandlers, type ExecHostRunner, type ExecHostSandbox, type ExecHostValue,
 } from '@deepseek-ai/dsh-exec-host'
 import { serveConnection } from '@deepseek-ai/dsh-exec-host/src/daemon.ts'
-import type { JobId } from '@deepseek-ai/dsh-jobs'
+import { JobError, type JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { LocalBashExecutor } from '@deepseek-ai/dsh-bash-local'
@@ -539,10 +539,48 @@ describe('exec-host background bash', () => {
       .toBe('(no new output)\n[status: failed, bash runs only on POSIX hosts; host "build-host" runs on win32]')
   })
 
-  it('registers no job without an exec-host registry', async () => {
+  it('retains unknown startup without a second starter or job when the exec-host registry is absent', async () => {
     ctx = await setup('none', { jobs: true })
-    const result = await callOnExecHost(ctx, { command: 'true', run_in_background: true }, dir)
-    expect(result.error).toMatchObject({ info: { name: 'HostUnavailableError', code: 'HOST_UNAVAILABLE' } })
-    expect(ctx.jobs.list()).toEqual([])
+    const original = ctx.jobs.startAdmitted.bind(ctx.jobs)
+    let entries = 0
+    const admission = vi.spyOn(ctx.jobs, 'startAdmitted').mockImplementation((spec, signal) => original({
+      ...spec, run: (job) => { entries++; return spec.run(job) },
+    }, signal))
+    const local = vi.spyOn(ctx.shell, 'execute')
+    try {
+      const result = await callOnExecHost(ctx, { command: 'true', run_in_background: true }, dir)
+      expect(result.error).toMatchObject({ info: { name: 'JobError', code: 'JOB_START_UNKNOWN' } })
+      expect(admission).toHaveBeenCalledTimes(1)
+      expect(entries).toBe(1)
+      expect(local).not.toHaveBeenCalled()
+      expect(ctx.jobs.list()).toEqual([])
+    } finally { admission.mockRestore(); local.mockRestore() }
+  })
+})
+
+
+describe('exec-host awaited background admission', () => {
+  it.each(['allow', 'refuse', 'abort'] as const)('keeps daemon connections deferred through %s', async (mode) => {
+    const ctx = await setup('through a daemon', { jobs: true })
+    const before = links.length, release = Promise.withResolvers<undefined>(), abort = new AbortController()
+    const original = ctx.jobs.startAdmitted.bind(ctx.jobs)
+    const admitted = vi.spyOn(ctx.jobs, 'startAdmitted').mockImplementation(async (spec, signal) => {
+      await release.promise
+      if (mode === 'refuse') throw new JobError('refused before connection', 'JOB_ADMISSION_REFUSED')
+      return original(spec, signal)
+    })
+    try {
+      const pending = callOnExecHost(ctx, { command: 'printf admitted', run_in_background: true }, dir, abort.signal)
+      await vi.waitFor(() => expect(admitted).toHaveBeenCalledTimes(1))
+      expect(links).toHaveLength(before)
+      if (mode === 'abort') abort.abort()
+      release.resolve(undefined)
+      const result = await pending
+      expect(result.isError).toBe(mode !== 'allow')
+      if (mode === 'allow') {
+        expect(await settledOutput(ctx, (result.value as { jobId: JobId }).jobId)).toContain('admitted')
+        expect(links.length).toBeGreaterThan(before)
+      } else expect(links).toHaveLength(before)
+    } finally { release.resolve(undefined); vi.restoreAllMocks(); await ctx.fiber.dispose() }
   })
 })

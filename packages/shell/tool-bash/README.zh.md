@@ -63,7 +63,9 @@ kind: "package-reference"
 
 ### 前台命令即任务
 
-组合中有 job 注册表时，前台命令一启动就以附着状态（`attached: true`）登记到 `ctx.jobs` 并由调用等待；附着任务在超时晋升并分离前不出现在 `job.list` 与 `job_list` 中。在超时内完成的命令返回普通前台结果，其任务记录随结果一起离开注册表，模型从不看到 id。超过超时仍在运行的命令经 `registry.detach` 分离进入后台名册，继续作为它本来就是的那个任务运行，调用返回 `[still running after <timeoutMs>ms; moved to background job <id>]`，并以一次消费式读取带上目前为止的输出——`job_output` 恰好从此处接续。来自调用之外的杀停会让前台结果在信号标记之前带上 `[stopped: <reason>]`，模型读到的是原因而不是命令失败；取消调用本身则杀掉任务。登记是尽力而为的：`promoteOnTimeout: false`、缺少 job 注册表，或注册表在启动时拒绝该任务（持有者的任务上限、没有控制器）都会改为在执行器的 deadline 杀下运行命令，`timeoutMs` 参数描述也只在交接语义成立时才宣传它。
+组合中有 job 注册表时，前台命令一启动就以附着状态（`attached: true`）登记到 `ctx.jobs` 并由调用等待；附着任务在超时晋升并分离前不出现在 `job.list` 与 `job_list` 中。在超时内完成的命令返回普通前台结果，其任务记录随结果一起离开注册表，模型从不看到 id。超过超时仍在运行的命令经 `registry.detach` 分离进入后台名册，继续作为它本来就是的那个任务运行，调用返回 `[still running after <timeoutMs>ms; moved to background job <id>]`，并以一次消费式读取带上目前为止的输出——`job_output` 恰好从此处接续。来自调用之外的杀停会让前台结果在信号标记之前带上 `[stopped: <reason>]`，模型读到的是原因而不是命令失败；取消调用本身则杀掉任务。当 `promoteOnTimeout: false` 或没有任务注册表时，命令由执行器在 deadline 到达时杀停。有注册表时，仅在调用仍有效，且 `JobError` 同时带有 `ordinaryNoEffect: true` 和 `JOB_LIMIT_REACHED` 或 `JOB_CONTROLLER_UNAVAILABLE` 代码时，才允许退回前台执行。受管准入拒绝、不支持准入、取消或启动结果未知都不会触发回退。
+
+任务支持的启动会先等待 `startAdmitted`，再创建进程或建立连接，并保留精确持有者、工具调用身份、策略和工作目录。显式后台调用从不退回前台执行。已结束的附着调用在移除任务前登记 `trackCollection`，该登记不等待工具自身尚未产生的结果；注册表与准入持有者负责等待结果提交及持久确认。晋升时返回的部分输出不算收集，已经进入发布的完成通知也不能重新分类。
 
 ### 沙箱执行与升权
 

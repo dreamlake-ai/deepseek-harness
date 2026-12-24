@@ -17,6 +17,7 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { unsupportedModel, provideWorkingDirectoryFixture, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
+import { type JobAdmission, type JobAdmissionOutcome, type JobAdmissionPermit, JobError, JobRegistry } from '@deepseek-ai/dsh-jobs'
 import type { JobId } from '@deepseek-ai/dsh-jobs'
 import * as ToolTasks from '@deepseek-ai/dsh-tool-jobs'
 import type { ShellExecution, ShellProcess } from '@deepseek-ai/dsh-shell'
@@ -590,5 +591,187 @@ describe('owned background output', () => {
     await until(() => owned.get(job!.id, owner.id).status === 'completed' ? true : undefined)
     expect(() => retainedText(ctx, job!.id)).toThrow(/belongs to another session/)
     await until(() => retainedText(ctx, job!.id, owner).includes('owned') ? true : undefined)
+  })
+})
+
+
+describe('awaited producer admission', () => {
+  it.each(['JOB_LIMIT_REACHED', 'JOB_CONTROLLER_UNAVAILABLE'] as const)(
+    'falls back once only for classified ordinary %s refusal', async (code) => {
+      const ctx = await setup()
+      const execute = vi.spyOn(ctx.shell, 'execute')
+      const admitted = vi.spyOn(ctx.jobs, 'startAdmitted').mockRejectedValue(
+        new JobError('ordinary capacity refusal', code, { ordinaryNoEffect: true }))
+      try {
+        const result = await call(ctx, { command: 'printf generated', timeoutMs: 250 })
+        expect(result.isError).toBe(false)
+        expect(admitted).toHaveBeenCalledTimes(1)
+        expect(execute).toHaveBeenCalledTimes(1)
+        expect(execute.mock.calls[0]![0].onExpiry).toBe('kill')
+      } finally { vi.restoreAllMocks(); await ctx.fiber.dispose() }
+    })
+
+  it.each(['unclassified-limit', 'unclassified-controller', 'managed', 'unknown', 'custom'] as const)(
+    'does not fall back for %s admission failure', async (kind) => {
+      const ctx = await setup()
+      const execute = vi.spyOn(ctx.shell, 'execute')
+      const codes = { 'unclassified-limit': 'JOB_LIMIT_REACHED', 'unclassified-controller': 'JOB_CONTROLLER_UNAVAILABLE',
+        managed: 'JOB_ADMISSION_REFUSED', unknown: 'JOB_START_UNKNOWN', custom: 'JOB_ADMISSION_UNAVAILABLE' } as const
+      const fail = new JobError('refused', codes[kind])
+      const admitted = vi.spyOn(ctx.jobs, 'startAdmitted')
+      if (kind === 'custom') admitted.mockImplementation((spec, signal) => JobRegistry.prototype.startAdmitted.call(ctx.jobs, spec, signal))
+      else admitted.mockRejectedValue(fail)
+      try {
+        const result = await call(ctx, { command: 'printf generated' })
+        expect(result.isError).toBe(true)
+        expect(admitted).toHaveBeenCalledTimes(1)
+        expect(execute).not.toHaveBeenCalled()
+      } finally { vi.restoreAllMocks(); await ctx.fiber.dispose() }
+    })
+
+  it.each([false, true])('awaits admission before effects (explicit background: %s)', async (background) => {
+    const ctx = await setup()
+    const execute = vi.spyOn(ctx.shell, 'execute')
+    const release = Promise.withResolvers<undefined>()
+    const original = ctx.jobs.startAdmitted.bind(ctx.jobs)
+    const admitted = vi.spyOn(ctx.jobs, 'startAdmitted').mockImplementation(async (spec, signal) => {
+      await release.promise
+      return original(spec, signal)
+    })
+    try {
+      const pending = call(ctx, { command: 'printf generated', run_in_background: background })
+      await vi.waitFor(() => expect(admitted).toHaveBeenCalledTimes(1))
+      expect(execute).not.toHaveBeenCalled()
+      expect(ctx.jobs.list()).toEqual([])
+      release.resolve(undefined)
+      const result = await pending
+      expect(result.isError).toBe(false)
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1))
+    } finally { release.resolve(undefined); vi.restoreAllMocks(); await ctx.fiber.dispose() }
+  })
+
+  it('rejects late abort before ordinary fallback even with a classified refusal', async () => {
+    const ctx = await setup()
+    const execute = vi.spyOn(ctx.shell, 'execute')
+    const abort = new AbortController(), release = Promise.withResolvers<undefined>()
+    const admitted = vi.spyOn(ctx.jobs, 'startAdmitted').mockImplementation(async () => {
+      await release.promise
+      throw new JobError('ordinary capacity refusal', 'JOB_LIMIT_REACHED', { ordinaryNoEffect: true })
+    })
+    try {
+      const pending = executeToolFixture(ctx, { name: 'bash', arguments: { command: 'printf generated' },
+        callId: brandString<ToolCallId>('late-admission-abort'), signal: abort.signal })
+      await vi.waitFor(() => expect(admitted).toHaveBeenCalledTimes(1))
+      abort.abort(); release.resolve(undefined)
+      expect((await pending).isError).toBe(true)
+      expect(execute).not.toHaveBeenCalled()
+    } finally { release.resolve(undefined); vi.restoreAllMocks(); await ctx.fiber.dispose() }
+  })
+
+  it('does not resend after the starter took effect and admission lost its result', async () => {
+    const ctx = await setup()
+    const execute = vi.spyOn(ctx.shell, 'execute')
+    const original = ctx.jobs.startAdmitted.bind(ctx.jobs)
+    vi.spyOn(ctx.jobs, 'startAdmitted').mockImplementation(async (spec, signal) => {
+      await original(spec, signal)
+      throw new JobError('started but reply lost', 'JOB_START_UNKNOWN')
+    })
+    try {
+      expect((await call(ctx, { command: 'printf generated' })).isError).toBe(true)
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1))
+      expect(execute.mock.calls[0]![0].onExpiry).toBe('none')
+    } finally { vi.restoreAllMocks(); await ctx.fiber.dispose() }
+  })
+})
+
+
+describe('managed shell admission and collection', () => {
+  async function managed() {
+    const ctx = await setup(), id = brandString<SessionId>('managed-shell-owner')
+    const owner: Agent = { id, options: {}, session: await createUnpublishedSession(ctx, { id }),
+      ctx, model: unsupportedModel(), inbox: unsupportedInbox(), status: 'idle',
+      send() {}, followup() {}, wake() {}, steer() {}, inject() {}, cancel() {},
+      runMaintenance: task => task(new AbortController().signal), whenIdle: () => Promise.resolve() }
+    await registerTestAgent(ctx, owner)
+    const release = Promise.withResolvers<JobAdmissionPermit>()
+    const outcomes: JobAdmissionOutcome[] = []
+    const collection = vi.fn<JobAdmission['trackCollection']>(request => ({
+      receipt: Promise.resolve({ state: 'unresolved', id: request.id, completionMessageId: request.completionMessageId }),
+    }))
+    const port: JobAdmission = {
+      admit: vi.fn(async () => release.promise),
+      refuseCompletion: request => ({ state: 'unresolved', id: request.id, completionMessageId: request.completionMessageId }),
+      publishCompletion: async request => ({ state: 'unresolved', id: request.id, completionMessageId: request.completionMessageId }),
+      trackCollection: collection,
+    }
+    ctx.jobs.attachAdmission(owner, port)
+    const permit: JobAdmissionPermit = { run: start => start(), complete: (outcome) => { outcomes.push(outcome) } }
+    const invoke = (signal: AbortSignal, args: Record<string, unknown> = {}) => executeToolFixture(ctx, {
+      name: 'bash', agent: owner, signal, callId: brandString<ToolCallId>('managed-shell-call'),
+      arguments: { command: 'printf managed', ...args },
+    })
+    return { ctx, owner, port, release, outcomes, collection, permit, invoke }
+  }
+
+  it.each(['allow', 'refuse', 'abort', 'after-start'] as const)('holds actual owner admission through %s', async (mode) => {
+    const f = await managed(), abort = new AbortController()
+    const execute = vi.spyOn(f.ctx.shell, 'execute')
+    try {
+      const pending = f.invoke(abort.signal)
+      await vi.waitFor(() => expect(f.port.admit).toHaveBeenCalledTimes(1))
+      expect(execute).not.toHaveBeenCalled()
+      if (mode === 'abort') abort.abort()
+      if (mode === 'after-start') f.permit.run = (start) => { start(); throw new Error('after starter') }
+      if (mode === 'refuse') f.release.reject(new JobError('ACK refused', 'JOB_ADMISSION_REFUSED'))
+      else f.release.resolve(f.permit)
+      const result = await pending
+      expect(result.isError).toBe(mode !== 'allow')
+      expect(execute).toHaveBeenCalledTimes(mode === 'allow' || mode === 'after-start' ? 1 : 0)
+      expect(f.outcomes[0]?.state).toBe(mode === 'after-start' ? 'unknown' : mode === 'allow' ? 'started' : mode === 'abort' ? 'not-started' : undefined)
+      const outcome = f.outcomes[0]
+      if (outcome && outcome.state !== 'not-started') await outcome.execution?.joined
+    } finally { f.release.resolve(f.permit); vi.restoreAllMocks(); await f.ctx.fiber.dispose() }
+  })
+
+  it('registers exact collection before removal without awaiting its future tool result', async () => {
+    const f = await managed(), held = Promise.withResolvers<Awaited<ReturnType<JobAdmission['trackCollection']>['receipt']>>()
+    f.collection.mockImplementation((request) => {
+      expect(f.ctx.jobs.get(request.id, f.owner.id).status).not.toBe('running')
+      return { receipt: held.promise }
+    })
+    const remove = vi.spyOn(f.ctx.jobs, 'remove')
+    try {
+      f.release.resolve(f.permit)
+      const result = await f.invoke(new AbortController().signal)
+      expect(result.isError).toBe(false)
+      expect(f.collection).toHaveBeenCalledTimes(1)
+      const [request, call] = f.collection.mock.calls[0]!
+      expect(request.owner).toBe(f.owner)
+      expect(call).toEqual({ callId: 'managed-shell-call', rootCallId: 'managed-shell-call' })
+      expect(f.collection.mock.invocationCallOrder[0]).toBeLessThan(remove.mock.invocationCallOrder[0]!)
+      expect(f.ctx.jobs.list(f.owner.id)).toEqual([])
+      held.resolve({ state: 'unresolved', id: request.id, completionMessageId: request.completionMessageId })
+    } finally {
+      const request = f.collection.mock.calls[0]?.[0]
+      if (request) held.resolve({ state: 'unresolved', id: request.id, completionMessageId: request.completionMessageId })
+      vi.restoreAllMocks()
+      await f.ctx.fiber.dispose()
+    }
+  })
+
+  it('does not collect promoted partial output', async () => {
+    const f = await managed()
+    try {
+      f.release.resolve(f.permit)
+      const result = await f.invoke(new AbortController().signal, { command: 'sleep 30', timeoutMs: 50 })
+      expect(result.isError).toBe(false)
+      expect(text(result)).toContain('moved to background job')
+      expect(f.collection).not.toHaveBeenCalled()
+      const [job] = f.ctx.jobs.list(f.owner.id)
+      expect(job?.attached).toBeUndefined()
+      f.ctx.jobs.kill(job!.id, f.owner.id, 'generated cleanup')
+      const outcome = f.outcomes[0]
+      if (outcome && outcome.state !== 'not-started') await outcome.execution?.joined
+    } finally { await f.ctx.fiber.dispose() }
   })
 })

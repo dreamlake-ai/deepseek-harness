@@ -22,4 +22,7 @@ description: 可选 managed-command 库写入的 Session 需要能够识别其�
 3. 请求根日志前，先正常完成 Session 恢复。将未解决的恢复视为可检查但尚未完成的工作；不要发起替代效果或虚构完成 cut。
 4. 确认更新后的读取器能够打开普通 Session 并识别托管 Session。有效的完成 cut 允许文档规定的下一条命令流程；未解决的历史仍必须拒绝创建新日志。
 
-此库检查点不会启用 shell/terminal 生产者集成、goal、子任务、公共控制器或经过完整验证的已安装运行时，也不保证约束后代进程。
+5. Bash、PowerShell 或后台终端发送使用的自定义任务注册表必须实现 `startAdmitted(spec, signal)`。基础提供者会拒绝不支持的准入，不会调用同步 `start`。进程创建、连接和终端输入必须保留在获准的 starter 内。仅在调用者仍有效，且 `JobError` 带有 `ordinaryNoEffect: true` 和 `JOB_LIMIT_REACHED` 或 `JOB_CONTROLLER_UNAVAILABLE` 时，前台 shell 调用才回退；未分类的拒绝和未知启动结果都不允许重发。
+6. 服务附着 shell 调用的注册表必须支持 `trackCollection(id, exactAgent, toolCall)`。工具在移除前登记收集，不等待自身尚未产生的结果；注册表与准入持有者负责等待已提交结果及持久确认。保留已发布通知，不得把晋升时的部分输出算作收集。
+
+Shell 与后台终端生产者使用经过准入的注册表路径，但已发布的配置不会自动启用托管命令记账。goal、子任务、公共控制器和经过完整验证的已安装运行时仍不属于此库检查点，也不保证约束后代进程。
