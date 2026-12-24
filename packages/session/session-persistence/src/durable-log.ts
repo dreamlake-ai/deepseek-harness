@@ -2,7 +2,8 @@
  * Durability view of one live Session's owning writer, returned by
  * `SessionPersistence.durableLog`. It encodes and acknowledges through the
  * writer that already stores the Session's published events; it never writes
- * events itself. Its bounded iterator reads only a previously acknowledged artifact.
+ * events itself. Bounded reads distinguish a previously acknowledged artifact from
+ * a stable restored prefix that has not yet published live events.
  * @module @deepseek-ai/dsh-session-persistence/durable-log
  */
 
@@ -46,4 +47,16 @@ export interface SessionDurableLog {
    * @returns independently owned raw UTF-8 rows including LF, without the header.
    */
   entries?(options?: { readonly signal?: AbortSignal }): AsyncIterable<Uint8Array>
+  /**
+   * Read an already materialized owning prefix before any live acknowledgement.
+   * The caller must first complete normal Session restoration and announcement.
+   * This optional operation neither flushes, repairs, materializes nor admits work.
+   * JSONL requires the exact Session sequence to equal its persisted cursor, with
+   * no pending or rejected mutation, buffered drain, or unresolved physical tail.
+   * It uses the same bounded reader as `entries`; any owner, sequence, mutation or
+   * source change refuses completion. Earlier yielded rows confer no effect authority.
+   * @param options - optional cancellation of the owned read and decoder.
+   * @returns independently owned original UTF-8 rows including LF, without the header.
+   */
+  recoveryEntries?(options?: { readonly signal?: AbortSignal }): AsyncIterable<Uint8Array>
 }

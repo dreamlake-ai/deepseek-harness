@@ -98,6 +98,11 @@ interface LiveRange {
  */
 export class JsonlSessionHandle implements SessionHandle {
   private chain: Promise<unknown> = Promise.resolve()
+  /** Every queued mutation invalidates an in-progress recovery scan, including no-op barriers. */
+  private mutationEpoch = 0n
+  private pendingMutations = 0
+  /** A rejected mutation cannot be converted into recovery evidence by a later successful barrier. */
+  private rejectedMutation = false
   private closing: Promise<void> | undefined
   private observedLength = 0
   private acknowledged: { readonly range: LiveRange; readonly through: SessionSeq } | undefined
@@ -314,6 +319,7 @@ export class JsonlSessionHandle implements SessionHandle {
       },
       acknowledge: () => this.acknowledge(session),
       entries: (options) => this.entries(session, options?.signal),
+      recoveryEntries: (options) => this.recoveryEntries(session, options?.signal),
     }
   }
 
@@ -356,6 +362,33 @@ export class JsonlSessionHandle implements SessionHandle {
     if (this.live !== ack.range) throw this.routeGap()
   }
 
+  /** Scan a stable restored prefix without manufacturing a live range or doing a write. */
+  private async *recoveryEntries(session: Session, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+    const epoch = this.mutationEpoch
+    const sequence = session.seq
+    this.assertRecoveryPrefix(session, sequence, epoch)
+    signal?.throwIfAborted()
+    for await (const row of this.storage.durableEntries(this.id, sequence - 1, signal)) {
+      this.assertRecoveryPrefix(session, sequence, epoch)
+      signal?.throwIfAborted()
+      yield row
+    }
+    this.assertRecoveryPrefix(session, sequence, epoch)
+    signal?.throwIfAborted()
+  }
+
+  /** Recovery is observation of an unchanged owning prefix, never a durability barrier. */
+  private assertRecoveryPrefix(session: Session, sequence: SessionLogOffset, epoch: bigint): void {
+    this.assertServes(session)
+    if (this.access !== 'write' || this.lease === undefined || !this.state.materialized
+      || this.mutationEpoch !== epoch || this.pendingMutations !== 0 || this.rejectedMutation
+      || this.draining !== undefined || this.buffered.length !== 0 || this.batchTimer !== undefined || this.drainPaused
+      || this.state.tornTruncateTo !== undefined || this.state.recoveredTail !== undefined
+      || session.seq !== sequence || this.state.cursor !== sequence) {
+      throw new SessionDurableLogError(this.id, 'SESSION_DURABLE_LOG_ROUTE_GAP', 'its restored prefix is not stable for read-only recovery')
+    }
+  }
+
   /** Refuse a durability operation once this writer closes or stops serving only `session`. */
   private assertServes(session: Session): void {
     if (this.closing !== undefined) {
@@ -379,6 +412,7 @@ export class JsonlSessionHandle implements SessionHandle {
    */
   routeLive(session: Session, event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
     this.bindSource(session)
+    this.mutationEpoch++
     if (this.live !== undefined && event.seq === this.live.last.seq + 1) this.live.last = event
     else this.live = { fromSeq: event.seq, last: event }
     this.enqueueLive(event, reportBackgroundFailure)
@@ -406,7 +440,9 @@ export class JsonlSessionHandle implements SessionHandle {
    * order so `session/flush` can retry and reject loudly.
    */
   drainLive(): Promise<void> {
-    return this.draining ??= this.drainBuffered().finally(() => {
+    if (this.draining !== undefined) return this.draining
+    this.mutationEpoch++
+    return this.draining = this.drainBuffered().finally(() => {
       this.draining = undefined
     })
   }
@@ -481,7 +517,16 @@ export class JsonlSessionHandle implements SessionHandle {
 
   /** Serialize one operation onto the chain without the closed-handle refusal (drain-from-close). */
   private enqueueChain(op: () => Promise<void>): Promise<void> {
-    const next = this.chain.then(op)
+    this.mutationEpoch++
+    this.pendingMutations++
+    const next = this.chain.then(op).then(
+      () => { this.pendingMutations-- },
+      (error: unknown) => {
+        this.pendingMutations--
+        this.rejectedMutation = true
+        throw error
+      },
+    )
     this.chain = next.catch(() => {})
     return next
   }

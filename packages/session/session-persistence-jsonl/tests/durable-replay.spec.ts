@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createLiveSession, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, SessionSeq, SessionLogOffset, type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import * as Jsonl from '../src/index.ts'
 import { readDurableEntries } from '../src/durable-replay.ts'
@@ -43,6 +43,153 @@ function barrier() {
   const promise = new Promise<void>(resolve => { release = resolve })
   return { promise, release }
 }
+
+/** Actual file open plus normal structural/surface restore, with no running Agent. */
+async function restoredIdle(compression: 'none' | 'zstd' = 'none', torn = false) {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-restored-recovery-'))
+  const ctx = new Context()
+  onTestFinished(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(Jsonl, { root, compression })
+  const seed: SessionEvent[] = [
+    { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+    { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  if (torn) seed.push({ type: 'session/end-seed', seq: SessionSeq(2), time: 3, data: {} })
+  const initial = await ctx.sessionPersistence.create(buildSessionHeader(id))
+  await initial.append(seed)
+  await initial.close()
+  const path = logPath(root, initial.header.cwd, id, compression)
+  if (torn) await appendFile(path, compression === 'none' ? '{"type":' : Buffer.from([0x28, 0xb5, 0x2f]))
+  const handle = await ctx.sessionPersistence.open(id, 'write')
+  if (!(handle instanceof JsonlSessionHandle)) throw new Error('missing owning JSONL writer')
+  const stored = await handle.read()
+  // The memory data provider performs checkSessionLog; prepare performs normal
+  // surface replay. Persist the detached resume suffix before announcement,
+  // matching the production persisted-data lifecycle without launching an Agent.
+  const data = await ctx.sessionData.create(handle.header, { seed: stored.events, inheritedEventCount: handle.inheritedEventCount })
+  const session = ctx.sessions.prepare(data, { mode: 'restore' })
+  const suffix = await data.readEvents(SessionLogOffset(stored.events.length))
+  if (suffix.length > 0) await handle.append(suffix)
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  const view = ctx.sessionPersistence.durableLog(session)!
+  return { root, ctx, path, handle, session, view }
+}
+
+describe('read-only restored-prefix recovery', () => {
+  it.each(['none', 'zstd'] as const)('reads actual restored-idle %s history without a live ACK or new write', async compression => {
+    const { path, handle, session, view } = await restoredIdle(compression)
+    await expect(view.acknowledge()).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+    await expect(collect(view.entries!())).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+    const before = await stat(path), bytes = await readFile(path), seq = session.seq
+    const append = vi.spyOn(handle, 'append'), flush = vi.spyOn(handle, 'flush'), drain = vi.spyOn(handle, 'drainLive')
+    const rows = await collect(view.recoveryEntries!())
+    expect(rows.map(row => JSON.parse(row.toString()).type)).toEqual(['turn/start', 'turn/end', 'session/end-seed'])
+    expect(session.seq).toBe(seq)
+    expect(await readFile(path)).toEqual(bytes)
+    expect(await stat(path)).toMatchObject({ size: before.size, mtimeMs: before.mtimeMs, ctimeMs: before.ctimeMs })
+    expect(append).not.toHaveBeenCalled(); expect(flush).not.toHaveBeenCalled(); expect(drain).not.toHaveBeenCalled()
+    await expect(view.acknowledge()).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+  })
+
+  it('refuses pending mutation and a completed inter-yield barrier even when bytes and sequence stay equal', async () => {
+    const { path, handle, view } = await restoredIdle()
+    const rows = view.recoveryEntries!()[Symbol.asyncIterator]()
+    expect((await rows.next()).done).toBe(false)
+    const before = await readFile(path)
+    const pending = handle.flush()
+    await expect(collect(view.recoveryEntries!())).rejects.toThrow('restored prefix is not stable')
+    await pending
+    expect(await readFile(path)).toEqual(before)
+    await expect(rows.next()).rejects.toThrow('restored prefix is not stable')
+    expect(await collect(view.recoveryEntries!())).toHaveLength(3)
+  })
+
+  it('keeps rejected mutation refusal after a later successful barrier', async () => {
+    const { path, handle, view } = await restoredIdle()
+    const before = await readFile(path)
+    const control = new AbortController(); control.abort(new Error('fixture aborted mutation'))
+    await expect(handle.flush({ signal: control.signal })).rejects.toThrow('fixture aborted mutation')
+    await handle.flush()
+    await expect(collect(view.recoveryEntries!())).rejects.toThrow('restored prefix is not stable')
+    expect(await readFile(path)).toEqual(before)
+  })
+
+  it.each([
+    ['closing', 1], ['foreign-source', 1], ['closing', 3], ['foreign-source', 3],
+  ] as const)('refuses %s after %s rows before restored-prefix completion', async (change, count) => {
+    const { ctx, handle, view } = await restoredIdle()
+    const rows = view.recoveryEntries!()[Symbol.asyncIterator]()
+    for (let i = 0; i < count; i++) expect((await rows.next()).done).toBe(false)
+    if (change === 'closing') await handle.close()
+    else handle.bindSource(await createUnpublishedSession(ctx, { id }))
+    await expect(rows.next()).rejects.toMatchObject({ code: change === 'closing' ? 'SESSION_DURABLE_LOG_CLOSING' : 'SESSION_DURABLE_LOG_SOURCE_CONFLICT' })
+  })
+
+  it('refuses live buffered work and preserves distinct later ACK semantics', async () => {
+    const { session, view } = await restoredIdle()
+    const rows = view.recoveryEntries!()[Symbol.asyncIterator]()
+    expect((await rows.next()).done).toBe(false)
+    const next = session.append('turn/start', { turn: 2 })
+    await expect(collect(view.recoveryEntries!())).rejects.toThrow('restored prefix is not stable')
+    await expect(rows.next()).rejects.toThrow('restored prefix is not stable')
+    expect((await view.acknowledge()).through).toBe(next)
+    expect(await collect(view.entries!())).toHaveLength(4)
+  })
+
+  it('refuses a held real fsync drain and permits a fresh read only after its successful ACK', async () => {
+    const { path, session, view } = await restoredIdle()
+    const proto = await prototype(path), original = proto.sync
+    const entered = barrier(), resume = barrier()
+    let held = false
+    vi.spyOn(proto, 'sync').mockImplementation(async function (this: typeof proto) {
+      if (!held) { held = true; entered.release(); await resume.promise }
+      return original.call(this)
+    })
+    session.append('turn/start', { turn: 2 })
+    const pending = view.acknowledge()
+    try {
+      await entered.promise
+      await expect(collect(view.recoveryEntries!())).rejects.toThrow('restored prefix is not stable')
+    } finally { resume.release(); await pending }
+    expect(await collect(view.recoveryEntries!())).toHaveLength(4)
+  })
+
+  it('retains recovery refusal after rejected actual fsync even when a later live ACK succeeds', async () => {
+    const { path, session, view } = await restoredIdle()
+    const proto = await prototype(path)
+    const failure = vi.spyOn(proto, 'sync').mockRejectedValueOnce(new Error('fixture fsync failure'))
+    session.append('turn/start', { turn: 2 })
+    await expect(view.acknowledge()).rejects.toThrow('fixture fsync failure')
+    failure.mockRestore()
+    await view.acknowledge()
+    await expect(collect(view.recoveryEntries!())).rejects.toThrow('restored prefix is not stable')
+    expect(await collect(view.entries!())).toHaveLength(4)
+  })
+
+  it.each(['none', 'zstd'] as const)('refuses an unrepaired %s physical tail without changing bytes', async compression => {
+    const { path, view } = await restoredIdle(compression, true)
+    const before = await readFile(path)
+    await expect(collect(view.recoveryEntries!())).rejects.toThrow('restored prefix is not stable')
+    expect(await readFile(path)).toEqual(before)
+  })
+
+  it('refuses unmaterialized empty history without creating an artifact', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-recovery-unmaterialized-'))
+    const ctx = new Context()
+    onTestFinished(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
+    await ctx.plugin(SessionStore); await ctx.plugin(MemorySessionDataService); await ctx.plugin(Jsonl, { root, compression: 'none' })
+    const data = await ctx.sessionData.create(buildSessionHeader(id))
+    await ctx.sessionPersistence.create(data.header)
+    const session = ctx.sessions.prepare(data, { mode: 'create' })
+    ctx.sessions.enter(session); ctx.sessions.announce(session)
+    const view = ctx.sessionPersistence.durableLog(session)!
+    await expect(collect(view.recoveryEntries!())).rejects.toThrow('restored prefix is not stable')
+    await expect(stat(logPath(root, session.header.cwd, id, 'none'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})
 
 describe('bounded durable replay', () => {
   for (const compressed of [false, true]) {

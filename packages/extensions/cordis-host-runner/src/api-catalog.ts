@@ -12144,7 +12144,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionDurableLog',
-    declaration: 'export interface SessionDurableLog {\n    encodedEntry(event: SessionEvent): Uint8Array;\n    acknowledge(): Promise<SessionDurableAck>;\n    entries?(options?: {\n        readonly signal?: AbortSignal;\n    }): AsyncIterable<Uint8Array>;\n}',
+    declaration: 'export interface SessionDurableLog {\n    encodedEntry(event: SessionEvent): Uint8Array;\n    acknowledge(): Promise<SessionDurableAck>;\n    entries?(options?: {\n        readonly signal?: AbortSignal;\n    }): AsyncIterable<Uint8Array>;\n    recoveryEntries?(options?: {\n        readonly signal?: AbortSignal;\n    }): AsyncIterable<Uint8Array>;\n}',
   },
   {
     name: 'SessionEndInput',

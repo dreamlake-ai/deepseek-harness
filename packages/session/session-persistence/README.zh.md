@@ -74,6 +74,8 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 
 `durableLog(session)` 可选地返回绑定到确切实时 Session 对象及其现有写入器的编码和持久化操作。不支持的后端、缺失的写入器和外来的 Session 对象返回 `undefined`；常规 `flush()` 保持不变。`encodedEntry(event)` 返回写入器的精确逻辑 JSONL 行，包含 LF。`acknowledge()` 捕获调用时最后一个已提交事件，等待所属写入器，然后返回同一个事件对象及其连续实时路由范围起点 `liveFromSeq`。之后的事件需要再次确认。写入器关闭、来源冲突、路由中断或写入失败均拒绝返回凭据。它不会写入第二份副本。可选的 `entries({ signal })` 读取截至最后一次成功确认的原始当前格式行，不刷新、不修复，也不推进工作。耗尽迭代器才验证整个有界扫描；提前返回会关闭其资源，已产出的前缀本身不确认完成。不支持的提供方省略迭代器。参见 [JSONL 扫描限制](../session-persistence-jsonl/README.zh.md#bounded-original-row-scans)。
 
+可选的 `recoveryEntries({ signal })` 无需实时确认，即可读取已恢复且已实体化的前缀。调用前必须完成常规 Session 恢复与公告；它既不替代完整恢复验证，也不授予执行权限。现有所属写入器必须持有租约、服务确切 Session，且已持久化游标等于该 Session 的序列。待处理或已拒绝的变更、排空、缓冲事件、物理修复、关闭或来源冲突均拒绝读取。它不刷新、修复、实体化或创建事件。变更世代与确切 Session 检查会拒绝迭代期间的变化；仍须完整完成有界扫描并确认选中文件未变。这不会放宽 `acknowledge()` 或 `entries()` 的语义。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
