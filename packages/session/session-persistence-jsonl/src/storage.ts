@@ -229,14 +229,17 @@ export class JsonlSessionHandle implements SessionHandle {
   /**
    * Durability barrier; materializes the artifact when nothing has been
    * appended yet, so an explicitly flushed empty session survives this process.
+   * Settles recovered-tail repair before an existing prefix becomes readable
+   * through recoveryEntries; does not manufacture a live acknowledgement.
    * @param options - optional cancellation observed before the barrier starts.
    */
   flush(options?: SessionHandleFlushOptions): Promise<void> {
     return this.run('flush', async () => {
       options?.signal?.throwIfAborted()
       if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'flush')
-      if (this.state.materialized) return // appends are durable on resolution
       await this.ensureLease()
+      await this.repairTornTail()
+      if (this.state.materialized) return // appends and repairs are durable on resolution
       await this.storage.persistHeader(this.header, this.state.inheritedEventCount)
       this.state.materialized = true
     })

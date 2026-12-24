@@ -51,7 +51,7 @@ kind: "package-reference"
 
 ### 打开已存储的 Session 数据
 
-`open(id, { mode: 'write' })` 获取后端写句柄，读取完整的已存储日志，并用合成结束事件关闭中断的最后一轮。它在返回前存储这些结束事件，因此返回的数据已与存储一致。数据在 `close()` 前拥有该句柄；`close()` 是幂等的，`flush()` 与 `close()` 按调用顺序运行，因此失败的 flush 不会阻塞之后的 close。读取或修复失败会释放句柄，并以原始错误拒绝。
+`open(id, { mode: 'write' })` 获取后端写句柄，读取完整的已存储日志，并用合成结束事件关闭中断的最后一轮。它在返回前存储这些结束事件，因此返回的数据已与存储一致。数据在 `close()` 前拥有该句柄；`close()` 是幂等的，`flush()` 与 `close()` 按调用顺序运行，因此失败的 flush 不会阻塞之后的 close。读取或修复失败会释放句柄，并以原始错误拒绝。每次所属 `flush()` 都等待持久化句柄的耐久性屏障，包括重新打开且没有新增后缀的日志。屏障失败会拒绝，但不会重发已成功追加的后缀。
 
 `open(id, { mode: 'read' })` 读取完整的已存储日志，在返回前释放读句柄，并把中断轮次的结束事件仅保留在内存中；读取方从不写入存储。结果是只读快照（`ReadonlyPersistedSessionData`），其 `persistedEventCount` 只统计已存储事件，其 `append` 以 `SESSION_DATA_READONLY` 拒绝。未通过 Session 校验的已存储日志以 `SESSION_DATA_CORRUPT` 拒绝，并携带校验消息与原因。挂载了 `ctx.sessionProjectionCache` 时，读打开会用身份与所打开数据匹配的行（`checkpointRowsFor`）播种该数据的 State Map，并把每个播种的 key 折叠到日志末尾以校验其行；被已注册的 `stateVersion`、`stateSchema` 或转移函数拒绝的行会被丢弃，该 key 在首次读取时从 `init` 折叠。打开绝不因某一行而抛错。`getStatesFromCache(header, keys?, options?)` 解码缓存为某个 header 接受的行（`checkpointRowsForHeader`），不运行转移函数、不打开日志；`options.acceptLowerFormatVersion: true` 也接受更低 Session 格式版本写下的记录，更高的永远不接受。
 

@@ -45,7 +45,95 @@ function barrier() {
   return { promise, release }
 }
 
+async function collectRecovery(view: NonNullable<ReturnType<JsonlSessionHandle['durableLog']>>) {
+  if (!view.recoveryEntries) throw new Error('missing recovery reader')
+  const rows: Uint8Array[] = []
+  for await (const row of view.recoveryEntries()) rows.push(row)
+  return rows
+}
+
+async function reopenedPrefix(compression: 'none' | 'zstd', torn = false) {
+  const f = await setup(compression)
+  f.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  f.session.append('session/end-seed', {})
+  await f.view.acknowledge(); await f.handle.close()
+  const bytes = await readFile(f.path)
+  if (torn) await appendFile(f.path, compression === 'none' ? '{"type":' : Buffer.from([0x28, 0xb5, 0x2f]))
+  const handle = await f.ctx.sessionPersistence.open(f.session.id, 'write')
+  if (!(handle instanceof JsonlSessionHandle)) throw new Error('missing reopened writer')
+  // This handle-level fixture keeps the already published Session; bind its exact object.
+  handle.bindSource(f.session)
+  const view = f.ctx.sessionPersistence.durableLog(f.session)
+  if (!view) throw new Error('missing reopened view')
+  return { ...f, handle, view, bytes }
+}
+
 describe('owning JSONL durable log', () => {
+  it.each(['none', 'zstd'] as const)('settles a no-suffix %s prefix only at explicit flush', async (compression) => {
+    const { ctx, session, handle, view, path, bytes } = await reopenedPrefix(compression)
+    const flush = vi.spyOn(handle, 'flush')
+    await expect(collectRecovery(view)).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+    expect(flush).not.toHaveBeenCalled(); expect(await readFile(path)).toEqual(bytes)
+    await expect(ctx.sessionPersistence.open(session.id, 'write')).rejects.toThrow()
+    await handle.flush()
+    expect(await collectRecovery(view)).toHaveLength(3)
+    expect(await readFile(path)).toEqual(bytes)
+    expect(session.seq).toBe(3)
+    await expect(view.acknowledge()).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+  })
+
+  it.each(['none', 'zstd'] as const)('waits for %s torn-tail repair fsync before recovery is readable', async (compression) => {
+    const { handle, view, path, bytes } = await reopenedPrefix(compression, true)
+    const proto = await syncPrototype(path)
+    // oxlint-disable-next-line typescript/unbound-method -- Call the saved FileHandle method with its actual receiver below.
+    const sync = proto.sync
+    const entered = barrier(), release = barrier()
+    let held = false, settled = false
+    vi.spyOn(proto, 'sync').mockImplementation(async function (this: { sync(): Promise<void> }) {
+      if (!held) { held = true; entered.release(); await release.promise }
+      return sync.call(this)
+    })
+    const pending = handle.flush().finally(() => { settled = true })
+    try {
+      await entered.promise
+      expect(settled).toBe(false)
+      await expect(collectRecovery(view)).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+    } finally { release.release(); await pending }
+    expect(await collectRecovery(view)).toHaveLength(3)
+    expect(await readFile(path)).toEqual(bytes)
+    await expect(view.acknowledge()).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+  })
+
+  it.each(['none', 'zstd'] as const)('retains %s recovery refusal after repair fsync fails', async (compression) => {
+    const { handle, view, path } = await reopenedPrefix(compression, true)
+    const proto = await syncPrototype(path)
+    const sync = vi.spyOn(proto, 'sync').mockRejectedValueOnce(new Error('repair fsync failed'))
+    await expect(handle.flush()).rejects.toThrow('repair fsync failed')
+    sync.mockRestore()
+    await expect(collectRecovery(view)).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+    await handle.flush()
+    await expect(collectRecovery(view)).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+  })
+
+  it('explicitly flushes complete rows from a torn zstd frame without appending a new event', async () => {
+    const { ctx, session, handle, view, path } = await setup('zstd')
+    await view.acknowledge(); await handle.close()
+    const recovered = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const frame = await compressZstdFrame(Buffer.from(eventLine(recovered) + '\n'))
+    await appendFile(path, frame.subarray(0, -2))
+    const reopened = await ctx.sessionPersistence.open(session.id, 'write')
+    if (!(reopened instanceof JsonlSessionHandle)) throw new Error('missing reopened writer')
+    reopened.bindSource(session)
+    const restored = ctx.sessionPersistence.durableLog(session)
+    if (!restored) throw new Error('missing restored writer')
+    await expect(collectRecovery(restored)).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+    await reopened.flush()
+    expect(await collectRecovery(restored)).toHaveLength(2)
+    expect((await reopened.read()).events.map(row => row.seq)).toEqual([0, 1])
+    expect(zstdDecompressSync(await readFile(path)).toString('utf8')).toContain(eventLine(recovered) + '\n')
+    await expect(restored.acknowledge()).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+  })
+
   it('preserves the durable refusal code, identity and cause through HarnessError', () => {
     const cause = new Error('writer failed')
     const error = new SessionDurableLogError(brandString<SessionId>('refused'), 'SESSION_DURABLE_LOG_CLOSING', 'closing', { cause })

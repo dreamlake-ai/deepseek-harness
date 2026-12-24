@@ -301,13 +301,19 @@ it('refuses a stored suffix added between cold observation and writer acquisitio
   expect(f.adapter.calls).toBe(0)
 })
 
-it('retains refusal for a cold existing-marker tail instead of inventing an ACK or another restore', async () => {
+it('recovers a cold existing-marker tail through explicit flush without another restore marker', async () => {
   const f = await fixture(); await f.agent.dispose()
   const stream = await f.observe(); await stream.next()
-  await expect(f.invoke('commandOpen', { ...f.address, deadlineAt: Date.now() + 30000, content: [{ type: 'text', text: 'refused' }] })).rejects.toBeDefined()
-  await stream.return?.()
+  expect(await f.invoke('commandOpen', { ...f.address, deadlineAt: Date.now() + 30000, content: [{ type: 'text', text: 'generated' }] })).toMatchObject({ opened: true })
+  const offered = permit((await stream.next()).value)
+  expect(f.adapter.calls).toBe(0)
+  await f.invoke('commandPermit', { sessionId: f.address.sessionId, answer: { ...offered, allow: true } })
+  expect((await stream.next()).value).toMatchObject({ kind: 'result', result: { state: 'cut', durable: true } })
+  await stream.next()
   expect(f.ctx.agents.get(f.address.sessionId)).toBeUndefined()
-  expect(f.ctx.sessions.get(f.address.sessionId)).toBeUndefined(); expect(f.adapter.calls).toBe(0)
+  expect(f.ctx.sessions.get(f.address.sessionId)).toBeUndefined(); expect(f.adapter.calls).toBe(1)
+  const stored = await f.ctx.sessionPersistence.open(f.address.sessionId, 'read')
+  try { expect((await stored.read()).events.filter(row => row.type === 'session/end-seed')).toHaveLength(1) } finally { await stored.close() }
 })
 
 it('deduplicates complete pending permit identities within the queue budget', async () => {

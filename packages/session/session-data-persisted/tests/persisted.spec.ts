@@ -1,7 +1,7 @@
 /**
  * Persisted SessionData: creation, opens, read-only and writable instances, handle ownership, and forks.
  */
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, FiberState } from '@deepseek-ai/cordis'
@@ -14,6 +14,7 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionHandle, SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { logPath } from '../../session-persistence-jsonl/src/format.ts'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Mock } from 'vitest'
 import { z } from 'zod'
@@ -531,6 +532,23 @@ describe('PersistedSessionData', () => {
     expect(data.close()).toBe(closed)
   })
 
+  it('awaits the no-suffix barrier and preserves a stored suffix when that barrier fails', async () => {
+    const header = buildSessionHeader(id('barrier-failure'))
+    const handle = stubHandle(header, () => Promise.reject(new Error('unused')))
+    const data = new PersistedSessionData({ header, inheritedEventCount: SessionLogOffset(0), events: turn(0) }, bareService(), { handle })
+    const held = Promise.withResolvers<undefined>()
+    const flush = vi.spyOn(handle, 'flush').mockImplementationOnce(() => held.promise)
+    const pending = data.flush()
+    await vi.waitFor(() => { expect(flush).toHaveBeenCalledOnce() })
+    const rejected = expect(pending).rejects.toThrow('barrier failed')
+    held.reject(new Error('barrier failed')); await rejected
+    expect(handle.appended).toHaveLength(1)
+    await data.flush()
+    expect(flush).toHaveBeenCalledTimes(2)
+    expect(handle.appended).toHaveLength(1)
+    await data.close()
+  })
+
   it('stores only the suffix after the count its handle already stores', async () => {
     const header = buildSessionHeader(id('stored-count'))
     const handle = stubHandle(header, () => Promise.reject(new Error('unused')))
@@ -652,6 +670,36 @@ describe('fork', () => {
 })
 
 describe('with the JSONL backend', () => {
+  it.each(['none', 'zstd'] as const)('explicitly flushes a reopened no-suffix %s prefix without another restore marker', async (compression) => {
+    const { ctx, data } = await service()
+    const root = await jsonlRoot()
+    await ctx.plugin(JsonlPersistence, { root, compression })
+    const header = buildSessionHeader(id('existing-marker'))
+    const created = await data.create(header, { seed: turn(0) })
+    await created.flush(); await created.close()
+    const firstData = await data.open(header.id, { mode: 'write' })
+    const first = ctx.sessions.prepare(firstData, { mode: 'restore' })
+    await firstData.flush()
+    const detach = ctx.sessions.enter(first); ctx.sessions.announce(first)
+    expect(firstData.snapshotEvents().map(event => event.type)).toEqual(['turn/start', 'turn/end', 'session/end-seed'])
+    detach(); await firstData.close()
+    const path = logPath(root, header.cwd, header.id, compression), bytes = await readFile(path)
+    const reopened = await data.open(header.id, { mode: 'write' })
+    const session = ctx.sessions.prepare(reopened, { mode: 'restore' })
+    expect(reopened.snapshotEvents()).toEqual(firstData.snapshotEvents())
+    await reopened.flush()
+    const release = ctx.sessions.enter(session); ctx.sessions.announce(session)
+    const view = ctx.sessionPersistence.durableLog(session)
+    if (!view?.recoveryEntries) throw new Error('missing exact writer recovery view')
+    const rows: Uint8Array[] = []
+    for await (const row of view.recoveryEntries()) rows.push(row)
+    expect(rows).toHaveLength(3)
+    await expect(view.acknowledge()).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+    expect(await readFile(path)).toEqual(bytes)
+    expect(session.seq).toBe(3)
+    release(); await reopened.close()
+  })
+
   it('releases the write handle on close so the Session reopens for writing, while views stay readable', async () => {
     const { ctx, data } = await service()
     await ctx.plugin(JsonlPersistence, { root: await jsonlRoot(), compression: 'none' })
