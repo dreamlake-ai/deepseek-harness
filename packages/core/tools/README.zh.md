@@ -107,6 +107,13 @@ ctx.tools.register(defineTool({
 
 -----
 
+<a id="final-body-admission"></a>
+### 最终工具体准入
+
+`tools/dispatch-admission` 在 `tools/execute` 包装器之后收集最终守卫，并使用相同的 Agent 作用域过滤器。它遵循 `DispatchAdmission` 的[同步启动与清理规则](../../llm/llm/README.zh.md#final-dispatch-admission)。没有监听器时，普通工具体照常执行。在进入工具体之前会组合调用者与守卫的取消信号；启动前的拒绝不会调用工具，取消则报告 `ABORTED_BEFORE_DISPATCH`。
+
+流水线只在实际启动函数内标记工具体已调用，并独立于守卫返回值保留工具体 Promise。若守卫在启动后抛错，会先取消并等待工具体结束，再清理守卫；不会声称效果没有发生。启动后的取消保留 `ABORTED`，其他错误保留现有分类。执行后策略仍会收到已结束的结果。这些检查不会将任务、目标、子代理或脱离的工作归因于托管命令。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
@@ -117,7 +124,7 @@ ctx.tools.register(defineTool({
 
 ### 设计理念
 
-注册表在作用域层中持有类型化 `ToolDefinition`，并在请求时把它们投影为面向模型的 `ToolSchema` 集合——`output`、`execute`、`finalizeContent`、`timeoutMs`、`host` 与呈现回调绝不会泄漏到协议上。内置注册表复用共享流水线：`tools/pre-execute`（可扩展的允许／拒绝／询问）→ 已注册单调守卫 → `tools/execute`（环绕分发包装层）→ `tools/post-execute`（检查／替换、附加上下文）→ 由定义持有的 `finalizeContent` → 仅观测的 `tools/result` 事件。只有 `tools/execute` 视图可以替换必填信号，注册表会在调用主体前重新融合调用方信号。
+注册表在作用域层中持有类型化 `ToolDefinition`，并在请求时把它们投影为面向模型的 `ToolSchema` 集合——`output`、`execute`、`finalizeContent`、`timeoutMs`、`host` 与呈现回调绝不会泄漏到协议上。内置注册表复用共享流水线：`tools/pre-execute`（可扩展的允许／拒绝／询问）→ 已注册单调守卫 → `tools/execute`（环绕分发包装层）→ `tools/dispatch-admission`（最终同步启动守卫）→ 工具体 → `tools/post-execute`（检查／替换、附加上下文）→ 由定义持有的 `finalizeContent` → 仅观测的 `tools/result` 事件。只有 `tools/execute` 视图可以替换必填信号，注册表会在调用主体前重新融合调用方信号。
 
 ### 源码地图
 

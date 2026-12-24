@@ -57,6 +57,125 @@ export { BlockAssembler } from './assembler.ts'
 export { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './call-config.ts'
 export type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults, LlmCallControls } from './call-config.ts'
 
+/** Final synchronous authority around one effect; asynchronous preparation belongs to the admission listener. */
+export interface DispatchGuard {
+  /** Cancellation that remains connected until the started work and cleanup join. */
+  readonly signal?: AbortSignal
+  /**
+   * Invoke the starter synchronously once and return its exact result, without wrapping a promise.
+   * @param start - one-use starter valid only during this call.
+   * @returns the starter's exact return value.
+   */
+  run<T>(start: () => T): T
+  /** Release owned admission resources after started work joins, including on refusal. */
+  dispose?(): void | Promise<void>
+}
+
+/** Invalid admission behavior; started work may already have effects. */
+export class DispatchAdmissionError extends HarnessError {
+  /** @param effectStarted - whether the actual starter was entered before refusal. */
+  constructor(readonly effectStarted: boolean) {
+    super('Dispatch guard must invoke its starter synchronously once and return its exact result', 'DISPATCH_ADMISSION_INVALID')
+  }
+}
+
+/** Collect final guards, consume them synchronously, and retain their cleanup until work joins. */
+export class DispatchAdmission {
+  private readonly guards: DispatchGuard[] = []
+  private readonly abort = new AbortController()
+  private readonly pending: Promise<unknown>[] = []
+  private collecting = true
+  private invoked = false
+  private effectStarted = false
+  private combined: AbortSignal
+  private disposal: Promise<void> | undefined
+
+  /** @param signal - original caller cancellation, never replaced by a guard. */
+  constructor(signal?: AbortSignal) {
+    this.combined = signal ? AbortSignal.any([signal, this.abort.signal]) : this.abort.signal
+  }
+
+  /** Whether a listener installed final authority for this invocation. */
+  get guarded(): boolean { return this.guards.length > 0 }
+
+  /** Cancellation for the actual effect and its owned cleanup. */
+  get signal(): AbortSignal { return this.combined }
+
+  /**
+   * Register during admission collection only.
+   * @param guard - final synchronous guard and optional owned resources.
+   */
+  readonly install = (guard: DispatchGuard): void => {
+    if (!this.collecting) throw new DispatchAdmissionError(this.effectStarted)
+    this.guards.push(guard)
+    if (guard.signal) this.combined = AbortSignal.any([this.combined, guard.signal])
+  }
+
+  /** Close collection after all listeners settle, including a rejected listener. */
+  close(): void { this.collecting = false }
+
+  /**
+   * Start once without any await between the final guards and the effect.
+   * @param start - actual effect, whose result the caller must retain and join even if a guard later throws.
+   * @returns the exact starter result.
+   */
+  run<T>(start: (signal: AbortSignal) => T): T {
+    this.close()
+    if (this.invoked) throw new DispatchAdmissionError(this.effectStarted)
+    this.invoked = true
+    const invoke = (index: number): T => {
+      if (this.guarded) this.signal.throwIfAborted()
+      if (index === this.guards.length) {
+        this.effectStarted = true
+        return start(this.signal)
+      }
+      // Recursion visits a registered guard or the exact end position above.
+      const guard = this.guards[index]
+      if (guard === undefined) throw new DispatchAdmissionError(this.effectStarted)
+      const state = { active: true, used: false, succeeded: false, invalid: false }
+      let expected: T | undefined
+      try {
+        const returned = guard.run(() => {
+          if (!state.active || state.used) {
+            state.invalid = true
+            throw new DispatchAdmissionError(this.effectStarted)
+          }
+          state.used = true
+          expected = invoke(index + 1)
+          state.succeeded = true
+          return expected
+        })
+        if (state.invalid || !state.succeeded || !Object.is(returned, expected)) {
+          // A malformed asynchronous guard is still joined; its retained starter is already closed.
+          this.pending.push(Promise.resolve(returned).then(() => undefined, () => undefined))
+          throw new DispatchAdmissionError(this.effectStarted)
+        }
+        return returned
+      } finally {
+        state.active = false
+      }
+    }
+    return invoke(0)
+  }
+
+  /**
+   * Abort startup on failure without disconnecting the original caller.
+   * @param reason - failure delivered to already-started work.
+   */
+  cancel(reason: unknown): void { this.abort.abort(reason) }
+
+  /** Join malformed guard promises and every installed disposer; call only after started work joins. */
+  dispose(): Promise<void> {
+    this.close()
+    return this.disposal ??= (async () => {
+      await Promise.allSettled(this.pending)
+      const results = await Promise.allSettled(this.guards.map(async (guard) => { await guard.dispose?.() }))
+      const failed = results.find(result => result.status === 'rejected')
+      if (failed?.status === 'rejected') throw failed.reason
+    })()
+  }
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     llm: LlmRuntime
@@ -76,6 +195,16 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
      */
     'llm/stream'(this: LlmRuntime, options: GenerateOptions, next: () => AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk>
+
+    /**
+     * Collect final synchronous guards after adapter preparation and request projection.
+     * Every listener joins before dispatch. The guarded starter constructs the stream and
+     * calls its first next(); later failures join that work before disposing guards.
+     * @param options - final adapter request before adding admission cancellation.
+     * @param install - registers a guard only while listener collection is open.
+     * @mode parallel
+     */
+    'llm/dispatch-admission'(this: LlmRuntime, options: GenerateOptions, install: (guard: DispatchGuard) => void): void | Promise<void>
 
   }
 }
@@ -1064,7 +1193,9 @@ export class LlmRuntime extends TypertRemoteService {
     options: GenerateOptions,
     prepared?: PreparedDispatch,
   ): AsyncGenerator<StreamChunk> {
-    let iterator: AsyncIterator<StreamChunk>
+    const admission = new DispatchAdmission(options.signal)
+    let iterator: AsyncIterator<StreamChunk> | undefined
+    let first: Promise<IteratorResult<StreamChunk>> | undefined
     try {
       const registration = prepared?.registration ?? this.registration(options.provider)
       const adapter = registration.adapter
@@ -1114,19 +1245,40 @@ export class LlmRuntime extends TypertRemoteService {
         }
         if (Object.isFrozen(resolvedOptions)) deepFreeze(projectedOptions)
       }
-      const stream = dispatch(this.forAdapter(projectedOptions, adapter))
-      iterator = stream[Symbol.asyncIterator]()
+      const adapterOptions = this.forAdapter(projectedOptions, adapter)
+      const alreadyAborted = options.signal?.aborted === true
+      try { await this.ctx.parallel(this, 'llm/dispatch-admission', adapterOptions, admission.install) }
+      finally { admission.close() }
+      // Keep legacy pre-aborted adapter behavior, but never lose cancellation during the new wait.
+      if (!alreadyAborted) options.signal?.throwIfAborted()
+      void admission.run((signal) => {
+        const dispatchedOptions = admission.guarded ? { ...adapterOptions, signal } : adapterOptions
+        if (Object.isFrozen(adapterOptions)) Object.freeze(dispatchedOptions)
+        const stream = dispatch(dispatchedOptions)
+        iterator = stream[Symbol.asyncIterator]()
+        first = Promise.resolve(iterator.next())
+        return first
+      })
     } catch (error: unknown) {
+      admission.cancel(error)
+      // A guard may throw after entering the lazy adapter. Retain and join that work.
+      if (first) await Promise.allSettled([first])
+      try { await iterator?.return?.() }
+      finally { await admission.dispose() }
       yield adapterFailureChunk(error, options.signal)
       return
     }
 
+    if (iterator === undefined) throw new DispatchAdmissionError(false)
     let completed = false
     try {
       while (true) {
         let item: { done: true } | { done: false; value: StreamChunk }
         try {
-          const next = await iterator.next()
+          // The first next() was invoked inside the synchronous final guard.
+          const pending = first
+          first = undefined
+          const next = await (pending ?? iterator.next())
           item = next.done
             ? { done: true }
             : { done: false, value: next.value }
@@ -1144,10 +1296,9 @@ export class LlmRuntime extends TypertRemoteService {
         yield item.value
       }
     } finally {
-      if (!completed) {
-        const close = iterator.return?.bind(iterator)
-        if (close) await close()
-      }
+      try {
+        if (!completed) await iterator.return?.()
+      } finally { await admission.dispose() }
     }
   }
 

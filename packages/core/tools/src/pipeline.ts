@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { DispatchAdmission, HarnessError } from '@deepseek-ai/dsh-llm'
 import { errorMessage } from '@deepseek-ai/dsh-error'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -381,28 +381,46 @@ export class ToolExecutionPipeline {
     if (state === undefined) throw new Error('tool registry scheduler invariant violated: missing cancellation state')
     const wrapperSignal = exec.signal
     const fused = fuseToolSignals(state.callerSignal, wrapperSignal)
-    const signal = fused.signal
+    let signal = fused.signal
 
     if (isAborted(signal)) {
       fused.dispose()
       return toolAbortedBeforeDispatchResult()
     }
     exec.signal = signal
+    const admission = new DispatchAdmission(signal)
+    let body: Promise<Awaited<ReturnType<ToolDefinition['execute']>>> | undefined
     try {
       const tool = this.capturedDefinition(exec)
-      state.bodyInvoked = true
-      const returned = await tool.execute(exec.arguments, exec)
+      const carrier = scopeTarget(this.tools, exec.agent)
+      try { await this.ctx.parallel(carrier, 'tools/dispatch-admission', exec, admission.install) }
+      finally { admission.close() }
+      if (admission.guarded) signal = admission.signal
+      exec.signal = signal
+      if (isAborted(signal)) return toolAbortedBeforeDispatchResult()
+      const started = admission.run(() => {
+        state.bodyInvoked = true
+        body = Promise.resolve(tool.execute(exec.arguments, exec))
+        return body
+      })
+      const returned = await started
       const result = this.createSuccessResult(exec, tool, returned)
       return isAborted(signal)
         ? toolAbortedResult(result)
         : result
     } catch (error: unknown) {
-      return isAborted(signal) && isUnclassifiedCancellation(error, signal)
-        ? cancellationErrorResult(error, true)
+      const cancelled = isAborted(signal) && isUnclassifiedCancellation(error, signal)
+      admission.cancel(error)
+      if (body) await Promise.allSettled([body])
+      return cancelled
+        ? cancellationErrorResult(error, state.bodyInvoked)
         : toolErrorResult(error)
     } finally {
-      fused.dispose()
-      exec.signal = wrapperSignal
+      try { await admission.dispose() }
+      finally {
+        fused.dispose()
+        exec.signal = wrapperSignal
+      }
     }
   }
 

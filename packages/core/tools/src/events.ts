@@ -1,4 +1,5 @@
 /** Tool contribution changes and shared execution policy events. @module */
+import type { DispatchGuard } from '@deepseek-ai/dsh-llm'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { ToolExecution, ToolDispatchExecution, ToolExecutionResult, PreToolDecision, PostToolDecision } from './contracts.ts'
 import type { ToolsService } from './index.ts'
@@ -27,6 +28,16 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
      */
     'tools/execute'(this: Scoped<ToolsService>, exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>): Promise<ToolExecutionResult>
+    /**
+     * Collect final guards after around-dispatch wrappers and before the tool body.
+     * Every listener joins; final guards must invoke their starter synchronously once.
+     * Started bodies join before guard disposal, including when a guard throws afterward.
+     * Scope-filtered by the calling Agent, like tools/execute.
+     * @param exec - exact invocation with original caller cancellation retained.
+     * @param install - registers a guard only while listener collection is open.
+     * @mode parallel
+     */
+    'tools/dispatch-admission'(this: Scoped<ToolsService>, exec: ToolDispatchExecution, install: (guard: DispatchGuard) => void): void | Promise<void>
     /**
      * Accept, replace, enrich, or block a normalized dispatch result. `next()`
      * accepts it unchanged; thrown tools still reach this waterfall as errors. Async

@@ -593,6 +593,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SessionChangeRequestsListener: 'forge.md',
   ForgeCommandRule: 'forge.md',
   GenerateOptions: 'llm-streaming.md',
+  DispatchGuard: 'llm-streaming.md',
   Inbox: 'core.md',
   InboxItem: 'core.md',
   InboxPlacement: 'core.md',

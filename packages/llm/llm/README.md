@@ -100,6 +100,15 @@ Every stream ends in exactly one terminal `finish` chunk: `{ kind: 'error', fail
 
 -----
 
+<a id="final-dispatch-admission"></a>
+### Final dispatch admission
+
+`llm/dispatch-admission` listeners asynchronously collect `DispatchGuard` values after adapter preparation and request projection. With no listeners, streaming proceeds normally. A guard may provide an additional cancellation signal and an owned disposer; omission adds neither. All listeners settle before guard execution, including when one rejects. Final guards run in one synchronous call stack around stream construction and its first `next()`, so a lazy adapter cannot begin outside the guard. This authorizes adapter entry, not each network request hidden inside an adapter.
+
+A guard calls its supplied starter exactly once before returning and returns that exact value, including the same promise object. Asynchronous guards, retained or duplicate starter calls, swallowed starter failures and replacement results refuse. A malformed asynchronous guard's returned promise is joined, and its retained starter is closed. Admission listeners and disposers must honor cancellation and settle; the runtime does not abandon them through a timeout race. Registrations use the owning Cordis lifecycle, so removing a listener removes it from later admissions.
+
+`DispatchAdmission` also owns this handoff for tool invocation. It preserves original caller cancellation, closes registration before dispatch, and exposes `DISPATCH_ADMISSION_INVALID` through `DispatchAdmissionError`, whose `effectStarted` states whether the actual starter was entered. A guard can throw after startup: that is a possible effect, not a pre-dispatch refusal. The caller retains the actual body or first-read promise independently, aborts it on failure, joins it and iterator cleanup, then disposes guards once. Model startup failures still use the terminal failure chunk; cleanup failures remain thrown. No automatic retry follows from this admission mechanism.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

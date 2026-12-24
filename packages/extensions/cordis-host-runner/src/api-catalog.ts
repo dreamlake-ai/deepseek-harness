@@ -7111,6 +7111,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [],
   },
   {
+    name: 'llm/dispatch-admission',
+    mode: 'parallel',
+    signature: '\'llm/dispatch-admission\'(this: LlmRuntime, options: GenerateOptions, install: (guard: DispatchGuard) => void): void | Promise<void>',
+    summary: 'Collect final synchronous guards after adapter preparation and request projection.',
+    description: 'Collect final synchronous guards after adapter preparation and request projection. Every listener joins before dispatch. The guarded starter constructs the stream and calls its first next(); later failures join that work before disposing guards.',
+    parameters: [{ name: 'options', description: 'final adapter request before adding admission cancellation.' }, { name: 'install', description: 'registers a guard only while listener collection is open.' }],
+  },
+  {
     name: 'llm/models-updated',
     mode: 'emit',
     signature: '\'llm/models-updated\'(provider: string): void',
@@ -7341,6 +7349,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'A tool was registered or unregistered, a registry inclusion changed, a scoped restriction changed, or a root registry was selected or unloaded.',
     description: 'A tool was registered or unregistered, a registry inclusion changed, a scoped restriction changed, or a root registry was selected or unloaded. Entries an included registry adds or removes later do not emit this event. When `ctx.tools` emits it for a registration, inclusion, restriction, or root selection, every listener runs; the listener failures are rethrown together as an `AggregateError`, which fails that contribution, undoes it, and emits this event again; a removal is not undone. Another producer may handle a listener failure differently, for example by logging it. Unfiltered registry notification: scoped listeners receive changes from every scope because a global contribution can affect every agent\'s next assembly.',
     parameters: [],
+  },
+  {
+    name: 'tools/dispatch-admission',
+    mode: 'parallel',
+    signature: '\'tools/dispatch-admission\'(this: Scoped<ToolsService>, exec: ToolDispatchExecution, install: (guard: DispatchGuard) => void): void | Promise<void>',
+    summary: 'Collect final guards after around-dispatch wrappers and before the tool body.',
+    description: 'Collect final guards after around-dispatch wrappers and before the tool body. Every listener joins; final guards must invoke their starter synchronously once. Started bodies join before guard disposal, including when a guard throws afterward. Scope-filtered by the calling Agent, like tools/execute.',
+    parameters: [{ name: 'exec', description: 'exact invocation with original caller cancellation retained.' }, { name: 'install', description: 'registers a guard only while listener collection is open.' }],
   },
   {
     name: 'tools/execute',
@@ -8825,6 +8841,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'DirectoryRegistrationHandle',
     declaration: 'export interface DirectoryRegistrationHandle {\n    (): void;\n    replace(entries: readonly LlmConfigurableProvider[]): void;\n}',
+  },
+  {
+    name: 'DispatchGuard',
+    declaration: 'export interface DispatchGuard {\n    readonly signal?: AbortSignal;\n    run<T>(start: () => T): T;\n    dispose?(): void | Promise<void>;\n}',
   },
   {
     name: 'DocumentRenderer',

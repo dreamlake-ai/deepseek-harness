@@ -1049,6 +1049,29 @@ A tool was registered or unregistered, a registry inclusion changed, a scoped re
 
 Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
 
+<a id="toolsdispatch-admission--parallel"></a>
+
+#### `tools/dispatch-admission` — parallel
+
+Collect final guards after around-dispatch wrappers and before the tool body. Every listener joins; final guards must invoke their starter synchronously once. Started bodies join before guard disposal, including when a guard throws afterward. Scope-filtered by the calling Agent, like tools/execute.
+
+```ts cordis-catalog
+/**
+ * Collect final guards after around-dispatch wrappers and before the tool body.
+ * Every listener joins; final guards must invoke their starter synchronously once.
+ * Started bodies join before guard disposal, including when a guard throws afterward.
+ * Scope-filtered by the calling Agent, like tools/execute.
+ * @param exec - exact invocation with original caller cancellation retained.
+ * @param install - registers a guard only while listener collection is open.
+ * @mode parallel
+ */
+'tools/dispatch-admission'(this: Scoped<ToolsService>, exec: ToolDispatchExecution, install: (guard: DispatchGuard) => void): void | Promise<void>
+```
+
+Types: [DispatchGuard](llm-streaming.md) · [Scoped](scope.md)
+
+Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
+
 <a id="toolsexecute--waterfall"></a>
 
 #### `tools/execute` — waterfall
