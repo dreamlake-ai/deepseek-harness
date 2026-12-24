@@ -52,6 +52,7 @@
 | `event:job/settled` | event | `edd37b1e4974af648633014435572089b1e8fb71910468a0767a7e28fdd22abf` | [`{ type: "job/settled" }`](#persistence-type-sha256-edd37b1e4974af648633014435572089b1e8fb71910468a0767a7e28fdd22abf) |
 | `event:llm/retry` | event | `1855eaeee43a00e9b1a410e91a535e7ec29109ff18326a790afb60054effdfb1` | [`{ type: "llm/retry" }`](#persistence-type-sha256-1855eaeee43a00e9b1a410e91a535e7ec29109ff18326a790afb60054effdfb1) |
 | `event:llm/retry-started` | event | `48e5c9861f16ac07e78cb7b5ae9dabdf7bb85c58baed5a51b4ad275050ea58e3` | [`{ type: "llm/retry-started" }`](#persistence-type-sha256-48e5c9861f16ac07e78cb7b5ae9dabdf7bb85c58baed5a51b4ad275050ea58e3) |
+| `event:managed-command/participant` | event | `c73db8f60637a9d482240687241543017fea32ebe7216cec66ff6ae3024fd21d` | [`{ type: "managed-command/participant" }`](#persistence-type-sha256-c73db8f60637a9d482240687241543017fea32ebe7216cec66ff6ae3024fd21d) |
 | `event:managed-command/record` | event | `183495cc835814c669870fbadfb241b75b12fac58c0426cb755a2ab4d77706ee` | [`{ type: "managed-command/record" }`](#persistence-type-sha256-183495cc835814c669870fbadfb241b75b12fac58c0426cb755a2ab4d77706ee) |
 | `event:model/selection` | event | `35203ba7ad5ef6f97d556b85df20ae98f04f09c65748cecdf8eefdb8b6405ffc` | [`{ type: "model/selection" }`](#persistence-type-sha256-35203ba7ad5ef6f97d556b85df20ae98f04f09c65748cecdf8eefdb8b6405ffc) |
 | `event:permission/preset` | event | `5c45bf4c544a7211dcd8ba6ba7e5f1bc39b49e7a9df9d5cbdc8e87c22771b37b` | [`{ type: "permission/preset" }`](#persistence-type-sha256-5c45bf4c544a7211dcd8ba6ba7e5f1bc39b49e7a9df9d5cbdc8e87c22771b37b) |
@@ -736,6 +737,17 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 来源：[`packages/llm/llm-retry/src/types.ts`](../packages/llm/llm-retry/src/types.ts)
 
 ### `managed-command/*`
+
+<a id="managed-commandparticipant--log-only"></a>
+
+#### `managed-command/participant` — log-only
+
+```ts persistence-catalog
+/** Required direct-child accounting, never a model-visible surface event. */
+'managed-command/participant': ManagedCommandParticipant
+```
+
+来源：[`packages/core/managed-command/src/types.ts`](../packages/core/managed-command/src/types.ts)
 
 <a id="managed-commandrecord--log-only"></a>
 
@@ -1683,6 +1695,14 @@ SHA-256: `254dce209e735f9cb6f6b7aec0354712b1611759ec02af4d35a96f2081e666f6`
 
 `"blocked"`
 
+<a id="persistence-type-sha256-898111ebe8e5eec479d78fe8526df5e0e039d785cae83c93f547261cfedd48bd"></a>
+
+### `"bound"`
+
+SHA-256: `898111ebe8e5eec479d78fe8526df5e0e039d785cae83c93f547261cfedd48bd`
+
+`"bound"`
+
 <a id="persistence-type-sha256-d4e4d575abeb4b72d616dc65c17ac0eaa943cc135609395044c38d5afcb10e31"></a>
 
 ### `"canceled"`
@@ -1714,6 +1734,14 @@ SHA-256: `aec150797b655c5f15ebb7a501454b0c208fbaccec9ace49d7de2171fc02f47d`
 SHA-256: `f789af5ab844827eb5a4f357c0afae1eeed108c6c22d8ca1a56e586b349a7c85`
 
 `"change"`
+
+<a id="persistence-type-sha256-32567ef7f9ae9b8900ce98de4993ab7c5855c816bc19045ce4285360850369bd"></a>
+
+### `"child-ended"`
+
+SHA-256: `32567ef7f9ae9b8900ce98de4993ab7c5855c816bc19045ce4285360850369bd`
+
+`"child-ended"`
 
 <a id="persistence-type-sha256-14230f9b8b5797bb7e8c621fa636531cfbde2ffba1ef5f1fd058216ff21952a0"></a>
 
@@ -2361,6 +2389,14 @@ SHA-256: `3fb8268f735b7110f4505933d39eede5f6ffe7736f61ced248060d5d9ae35986`
 
 `"lost"`
 
+<a id="persistence-type-sha256-232c23e452c98fdad590fe329466b98062cb3512aa6677740e3f9cd18367a08c"></a>
+
+### `"managed-command/participant"`
+
+SHA-256: `232c23e452c98fdad590fe329466b98062cb3512aa6677740e3f9cd18367a08c`
+
+`"managed-command/participant"`
+
 <a id="persistence-type-sha256-d8b0cd2ff07b5e1c8b25733129cd8874d4dd2a5808b91be01240a04a0a3b0654"></a>
 
 ### `"managed-command/record"`
@@ -2737,6 +2773,14 @@ SHA-256: `3e0eff5946255ff05d88a10839c60305135801f97794ea48d409f8503303317e`
 
 `"request/header"`
 
+<a id="persistence-type-sha256-5c6f923e4666d049a98667b84ec3efac62332414e16b15d23837dd5dcd85fac3"></a>
+
+### `"reserved"`
+
+SHA-256: `5c6f923e4666d049a98667b84ec3efac62332414e16b15d23837dd5dcd85fac3`
+
+`"reserved"`
+
 <a id="persistence-type-sha256-5bd310104cfe448e530beb11422d2f791e2e32e8e95fdc528a15f9ca693dae75"></a>
 
 ### `"resource-cost"`
@@ -2768,6 +2812,14 @@ SHA-256: `4902846b72aabae5f4e20e8f518d7fbfd62f1fef44d180c56793e2edf2ef0903`
 SHA-256: `63ba8895cc09e4693cf0819fdcd18c084bef195febda5b6a23af279b3852be36`
 
 `"retry"`
+
+<a id="persistence-type-sha256-0ed9059cbde5b197e9a606c104f9ed477b53af3eb901f3215ab62b06113a0650"></a>
+
+### `"returned"`
+
+SHA-256: `0ed9059cbde5b197e9a606c104f9ed477b53af3eb901f3215ab62b06113a0650`
+
+`"returned"`
 
 <a id="persistence-type-sha256-d92b33ac49087d607fbc0415f07e05f23cc1239534bb354d2f3b42ce1e158104"></a>
 
@@ -4645,6 +4697,25 @@ SHA-256: `6f72ece8f317cd080c4f20a93f1bf709965f5b81ac4669528f5a023191cfcf20`
 | `step` | 必需 | `number` |
 | `turn` | 必需 | `number` |
 
+<a id="persistence-type-sha256-c155d29622161b31e9e2af4ede37a466cd424b8096dfd83522c52f820524efa3"></a>
+
+<a id="persistence-type-managedcommandparticipant"></a>
+
+<a id="persistence-type-packagescoremanaged-commandsrctypestsmanagedcommandparticipant"></a>
+
+### `ManagedCommandParticipant`
+
+SHA-256: `c155d29622161b31e9e2af4ede37a466cd424b8096dfd83522c52f820524efa3`
+
+来源：[`packages/core/managed-command/src/types.ts`](../packages/core/managed-command/src/types.ts)
+
+以下类型之一：
+
+- [`{ callId, childSessionId, entrySha256, initialMessageId, … }`](#persistence-type-sha256-e291b3c123a680be34f9808363a9f0fc90c60cb33a1274227b571438d27acf5c)
+- [`{ callId, childSessionId, entrySha256, initialMessageId, … }`](#persistence-type-sha256-9c90333b725045b7599d65b008716f984a6ab42e7269f6a8941df05eef99a111)
+- [`{ callId, childSessionId, initialMessageId, operationId, … }`](#persistence-type-sha256-c66333d74500a7bd8c702475763c80edd6c46984ca3c4e9e220ffc2d8991e980)
+- [`{ callId, childSessionId, initialMessageId, operationId, … }`](#persistence-type-sha256-d3748f0fedf0d7518099679b8a7d29773069cc20cccc791b735aaddf63f861db)
+
 <a id="persistence-type-sha256-5531f051fd036260d0eae9b2fd65331402b31384d32568f6857eb51bebc9ce4e"></a>
 
 <a id="persistence-type-managedcommandrecord"></a>
@@ -6216,6 +6287,8 @@ SHA-256: `5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78`
 
 <a id="persistence-type-packagessessionsession-titlesrctypestssessiontitleproviderid"></a>
 
+<a id="persistence-type-packagessubagentsubagentsrctypestssubagentrunid"></a>
+
 <a id="persistence-type-packagesteamagent-teamsrctypeststeamid"></a>
 
 <a id="persistence-type-packagesteamagent-teamsrctypeststeammessageid"></a>
@@ -6240,6 +6313,8 @@ SHA-256: `5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78`
 
 <a id="persistence-type-stopid"></a>
 
+<a id="persistence-type-subagentrunid"></a>
+
 <a id="persistence-type-teamid"></a>
 
 <a id="persistence-type-teammessageid"></a>
@@ -6260,7 +6335,7 @@ SHA-256: `5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78`
 
 SHA-256: `4cd48f3e5108bd6ebedf7301c3638839b8b2b9db8dbd493974177fbdeb91a01b`
 
-来源：[`packages/api/session-controller/src/types.ts`](../packages/api/session-controller/src/types.ts) · [`packages/attachment/attachment/src/brand.ts`](../packages/attachment/attachment/src/brand.ts) · [`packages/compaction/compaction/src/brand.ts`](../packages/compaction/compaction/src/brand.ts) · [`packages/core/managed-command/src/types.ts`](../packages/core/managed-command/src/types.ts) · [`packages/core/session/src/retired-events.ts`](../packages/core/session/src/retired-events.ts) · [`packages/core/session/src/types.ts`](../packages/core/session/src/types.ts) · [`packages/experimental/webhook/src/brand.ts`](../packages/experimental/webhook/src/brand.ts) · [`packages/feedback/message-feedback/src/types.ts`](../packages/feedback/message-feedback/src/types.ts) · [`packages/goal/goal/src/types.ts`](../packages/goal/goal/src/types.ts) · [`packages/interaction/action-cards/src/types.ts`](../packages/interaction/action-cards/src/types.ts) · [`packages/interaction/commands/src/brand.ts`](../packages/interaction/commands/src/brand.ts) · [`packages/interaction/user-approval/src/types.ts`](../packages/interaction/user-approval/src/types.ts) · [`packages/jobs/jobs/src/brand.ts`](../packages/jobs/jobs/src/brand.ts) · [`packages/llm/llm-retry/src/brand.ts`](../packages/llm/llm-retry/src/brand.ts) · [`packages/llm/llm/src/brand.ts`](../packages/llm/llm/src/brand.ts) · [`packages/schedule/schedule/src/types.ts`](../packages/schedule/schedule/src/types.ts) · [`packages/session/session-title/src/types.ts`](../packages/session/session-title/src/types.ts) · [`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
+来源：[`packages/api/session-controller/src/types.ts`](../packages/api/session-controller/src/types.ts) · [`packages/attachment/attachment/src/brand.ts`](../packages/attachment/attachment/src/brand.ts) · [`packages/compaction/compaction/src/brand.ts`](../packages/compaction/compaction/src/brand.ts) · [`packages/core/managed-command/src/types.ts`](../packages/core/managed-command/src/types.ts) · [`packages/core/session/src/retired-events.ts`](../packages/core/session/src/retired-events.ts) · [`packages/core/session/src/types.ts`](../packages/core/session/src/types.ts) · [`packages/experimental/webhook/src/brand.ts`](../packages/experimental/webhook/src/brand.ts) · [`packages/feedback/message-feedback/src/types.ts`](../packages/feedback/message-feedback/src/types.ts) · [`packages/goal/goal/src/types.ts`](../packages/goal/goal/src/types.ts) · [`packages/interaction/action-cards/src/types.ts`](../packages/interaction/action-cards/src/types.ts) · [`packages/interaction/commands/src/brand.ts`](../packages/interaction/commands/src/brand.ts) · [`packages/interaction/user-approval/src/types.ts`](../packages/interaction/user-approval/src/types.ts) · [`packages/jobs/jobs/src/brand.ts`](../packages/jobs/jobs/src/brand.ts) · [`packages/llm/llm-retry/src/brand.ts`](../packages/llm/llm-retry/src/brand.ts) · [`packages/llm/llm/src/brand.ts`](../packages/llm/llm/src/brand.ts) · [`packages/schedule/schedule/src/types.ts`](../packages/schedule/schedule/src/types.ts) · [`packages/session/session-title/src/types.ts`](../packages/session/session-title/src/types.ts) · [`packages/subagent/subagent/src/types.ts`](../packages/subagent/subagent/src/types.ts) · [`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
 
 `string`
 
@@ -6590,6 +6665,98 @@ SHA-256: `7af317c1e2d344fa69f40acde53aae8078d6180ebfa13bbd32bdc7ddbad9336a`
 | `byLaunchId` | 必需 | `string` |
 | `op` | 必需 | `"abandoned"` |
 | `ref` | 必需 | [`CommandRef`](#persistence-type-sha256-ec22c9b3ba5fea7e3d8176a249a61765f6522092eda40e6f9fdc647634bce0eb) |
+
+<a id="persistence-type-sha256-9c90333b725045b7599d65b008716f984a6ab42e7269f6a8941df05eef99a111"></a>
+
+### `{ callId, childSessionId, entrySha256, initialMessageId, … }`
+
+SHA-256: `9c90333b725045b7599d65b008716f984a6ab42e7269f6a8941df05eef99a111`
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `callId` | 必需 | `string` |
+| `childSessionId` | 必需 | `string` |
+| `entrySha256` | 必需 | `string` |
+| `initialMessageId` | 必需 | `string` |
+| `liveFromSeq` | 必需 | `number` |
+| `operationId` | 必需 | `string` |
+| `parentSessionId` | 必需 | `string` |
+| `phase` | 必需 | `"child-ended"` |
+| `ref` | 必需 | [`CommandRef`](#persistence-type-sha256-ec22c9b3ba5fea7e3d8176a249a61765f6522092eda40e6f9fdc647634bce0eb) |
+| `rootCallId` | 必需 | `string` |
+| `rootSessionId` | 必需 | `string` |
+| `runId` | 必需 | `string` |
+| `startSeq` | 必需 | `number` |
+| `throughSeq` | 必需 | `number` |
+| `version` | 必需 | `1` |
+
+<a id="persistence-type-sha256-e291b3c123a680be34f9808363a9f0fc90c60cb33a1274227b571438d27acf5c"></a>
+
+### `{ callId, childSessionId, entrySha256, initialMessageId, … }`
+
+SHA-256: `e291b3c123a680be34f9808363a9f0fc90c60cb33a1274227b571438d27acf5c`
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `callId` | 必需 | `string` |
+| `childSessionId` | 必需 | `string` |
+| `entrySha256` | 必需 | `string` |
+| `initialMessageId` | 必需 | `string` |
+| `liveFromSeq` | 必需 | `number` |
+| `messageId` | 必需 | `string` |
+| `operationId` | 必需 | `string` |
+| `parentEntrySha256` | 必需 | `string` |
+| `parentEventSeq` | 必需 | `number` |
+| `parentSessionId` | 必需 | `string` |
+| `phase` | 必需 | `"returned"` |
+| `ref` | 必需 | [`CommandRef`](#persistence-type-sha256-ec22c9b3ba5fea7e3d8176a249a61765f6522092eda40e6f9fdc647634bce0eb) |
+| `rootCallId` | 必需 | `string` |
+| `rootSessionId` | 必需 | `string` |
+| `runId` | 必需 | `string` |
+| `startSeq` | 必需 | `number` |
+| `throughSeq` | 必需 | `number` |
+| `version` | 必需 | `1` |
+
+<a id="persistence-type-sha256-c66333d74500a7bd8c702475763c80edd6c46984ca3c4e9e220ffc2d8991e980"></a>
+
+### `{ callId, childSessionId, initialMessageId, operationId, … }`
+
+SHA-256: `c66333d74500a7bd8c702475763c80edd6c46984ca3c4e9e220ffc2d8991e980`
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `callId` | 必需 | `string` |
+| `childSessionId` | 必需 | `string` |
+| `initialMessageId` | 必需 | `string` |
+| `operationId` | 必需 | `string` |
+| `parentSessionId` | 必需 | `string` |
+| `phase` | 必需 | `"bound"` |
+| `ref` | 必需 | [`CommandRef`](#persistence-type-sha256-ec22c9b3ba5fea7e3d8176a249a61765f6522092eda40e6f9fdc647634bce0eb) |
+| `rootCallId` | 必需 | `string` |
+| `rootSessionId` | 必需 | `string` |
+| `runId` | 必需 | `string` |
+| `startSeq` | 必需 | `number` |
+| `version` | 必需 | `1` |
+
+<a id="persistence-type-sha256-d3748f0fedf0d7518099679b8a7d29773069cc20cccc791b735aaddf63f861db"></a>
+
+### `{ callId, childSessionId, initialMessageId, operationId, … }`
+
+SHA-256: `d3748f0fedf0d7518099679b8a7d29773069cc20cccc791b735aaddf63f861db`
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `callId` | 必需 | `string` |
+| `childSessionId` | 必需 | `string` |
+| `initialMessageId` | 必需 | `string` |
+| `operationId` | 必需 | `string` |
+| `parentSessionId` | 必需 | `string` |
+| `phase` | 必需 | `"reserved"` |
+| `ref` | 必需 | [`CommandRef`](#persistence-type-sha256-ec22c9b3ba5fea7e3d8176a249a61765f6522092eda40e6f9fdc647634bce0eb) |
+| `rootCallId` | 必需 | `string` |
+| `rootSessionId` | 必需 | `string` |
+| `runId` | 必需 | `string` |
+| `version` | 必需 | `1` |
 
 <a id="persistence-type-sha256-1528539c63db8b23506f0209a99ce77d8ad138adfbfcee3d4769b7382d93756c"></a>
 
@@ -10056,6 +10223,22 @@ SHA-256: `48e5c9861f16ac07e78cb7b5ae9dabdf7bb85c58baed5a51b4ad275050ea58e3`
 | `seq` | 必需 | `number` |
 | `time` | 必需 | `number` |
 | `type` | 必需 | `"llm/retry-started"` |
+
+<a id="persistence-type-sha256-c73db8f60637a9d482240687241543017fea32ebe7216cec66ff6ae3024fd21d"></a>
+
+<a id="persistence-type-eventmanaged-commandparticipant"></a>
+
+### `{ type: "managed-command/participant" }`
+
+SHA-256: `c73db8f60637a9d482240687241543017fea32ebe7216cec66ff6ae3024fd21d`
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `data` | 必需 | [`ManagedCommandParticipant`](#persistence-type-sha256-c155d29622161b31e9e2af4ede37a466cd424b8096dfd83522c52f820524efa3) |
+| `ignorable` | 可选 | `true` |
+| `seq` | 必需 | `number` |
+| `time` | 必需 | `number` |
+| `type` | 必需 | `"managed-command/participant"` |
 
 <a id="persistence-type-sha256-183495cc835814c669870fbadfb241b75b12fac58c0426cb755a2ab4d77706ee"></a>
 

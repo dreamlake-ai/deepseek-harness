@@ -105,6 +105,58 @@ export type ManagedCommandRecord = { readonly ref: CommandRef } & (
   | { readonly op: 'abandoned'; readonly byLaunchId: CommandLaunchId }
 )
 
+/** Exact direct-child residency reserved by the root before activation. */
+export interface ChildParticipantIdentity {
+  readonly runId: import('@deepseek-ai/dsh-subagent').SubagentRunId
+  readonly rootSessionId: SessionId
+  readonly parentSessionId: SessionId
+  readonly childSessionId: SessionId
+  readonly initialMessageId: MessageId
+  readonly callId: ToolCallId
+  readonly rootCallId: ToolCallId
+}
+
+/** Canonical final child row acknowledged by its retained owning writer. */
+export interface ChildParticipantEnd {
+  readonly startSeq: SessionSeq
+  readonly liveFromSeq: SessionSeq
+  readonly throughSeq: SessionSeq
+  readonly entrySha256: string
+}
+
+/** Required direct-child accounting; every phase repeats the exact reservation. */
+export type ManagedCommandParticipant = ChildParticipantIdentity & {
+  readonly version: 1
+  readonly ref: CommandRef
+  readonly operationId: OperationId
+} & (
+  | { readonly phase: 'reserved' }
+  | { readonly phase: 'bound'; readonly startSeq: SessionSeq }
+  | { readonly phase: 'child-ended' } & ChildParticipantEnd
+  | { readonly phase: 'returned'; readonly messageId: MessageId; readonly parentEventSeq: SessionSeq; readonly parentEntrySha256: string } & ChildParticipantEnd
+)
+
+/** Explicit normally restored child lookup; resolving an ID never grants live adoption. */
+export interface ChildParticipantResolver {
+  /**
+   * Supply the exact already restored and announced child, without starting an Agent.
+   * @param participant - immutable completed reservation and acknowledged final row.
+   * @returns the exact child and its owning persistence service; absence refuses recovery.
+   */
+  resolve(participant: Extract<ManagedCommandParticipant, { phase: 'returned' }>): Promise<{
+    readonly session: import('@deepseek-ai/dsh-session').Session
+    readonly persistence: import('@deepseek-ai/dsh-session-persistence').SessionPersistence
+  } | undefined>
+}
+
+/** Live H1 adapter owned by an explicitly participant-enabled root journal. */
+export type ChildAdmissionFactory = (
+  command: import('./index.ts').ManagedCommand,
+  root: import('@deepseek-ai/dsh-agent').Agent,
+  subagents: import('@deepseek-ai/dsh-subagent').SubagentRuntime,
+  authorize: (request: import('@deepseek-ai/dsh-subagent').SubagentAdmissionRequest) => Extract<OperationCause, { kind: 'tool' }>,
+) => import('@deepseek-ai/dsh-subagent').SubagentAdmission
+
 /** Effect class authorized by one permit. */
 export type PermitEffect = 'model' | 'tool' | 'job' | 'activation'
 
@@ -227,6 +279,14 @@ export interface CommandClock {
 
 /** Root-session log operations. */
 export interface CommandJournal {
+  /** Absent keeps root-only behavior; present records explicitly owned direct-child phases. */
+  readonly participants?: {
+    /** Measure the exact next immutable participant candidate, including LF. */
+    encodedBytes(record: ManagedCommandParticipant): number
+    /** Commit that same one-shot candidate and return its root position. */
+    append(record: ManagedCommandParticipant): SessionSeq
+  }
+
   /**
    * Measure the next append.
    * @param record - record about to be appended.
@@ -271,7 +331,7 @@ export interface PriorCommandRecovery {
    * @param record - trusted immutable decoded record in root log order.
    * @returns `done` when unresolved evidence forbids pulling more input.
    */
-  accept(record: ManagedCommandRecord): { readonly done: boolean }
+  accept(record: ManagedCommandRecord | ManagedCommandParticipant): { readonly done: boolean }
   /**
    * Seal input; an open command stays unresolved.
    * @returns the retained causal state.
@@ -302,12 +362,14 @@ declare module '@deepseek-ai/dsh-session/types' {
      * @param data - Exact version 1 command identity and ledger operation.
      */
     'managed-command/record': ManagedCommandRecord
+    /** Required direct-child accounting, never a model-visible surface event. */
+    'managed-command/participant': ManagedCommandParticipant
   }
 }
 
 /** Stable recovery exposes no append port for unresolved history. */
 export type SessionCommandJournalRecovery =
-  | { readonly status: 'ready'; readonly prior: Exclude<PriorCommandState, { state: 'unresolved' }>; readonly journal: CommandJournal }
+  | { readonly status: 'ready'; readonly prior: Exclude<PriorCommandState, { state: 'unresolved' }>; readonly journal: CommandJournal; readonly createChildAdmission?: ChildAdmissionFactory }
   | { readonly status: 'unresolved'; readonly prior: Extract<PriorCommandState, { state: 'unresolved' }> }
 
 /** Trusted in-process authority for one root Agent, admitted jobs, goals and exact completion inputs. */

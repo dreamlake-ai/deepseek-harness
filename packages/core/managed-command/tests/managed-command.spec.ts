@@ -7,6 +7,7 @@ import {
   ManagedCommandFormatError,
   ManagedCommandRoot,
   parseManagedCommandRecord,
+  parseManagedCommandParticipant,
   parseOpenCommandRequest,
   parsePermitAnswer,
   parseStopCommandRequest,
@@ -20,6 +21,7 @@ import type {
   CommandRef,
   ManagedCommand,
   ManagedCommandRecord,
+  ManagedCommandParticipant,
   OperationId,
   OperationSubject,
   PermitDecision,
@@ -843,5 +845,61 @@ describe('closed wire and storage values', () => {
     expect(() => parseManagedCommandRecord({ ref, op: 'abandoned', byLaunchId: 'l', released: true })).toThrow(ManagedCommandFormatError)
     expect(() => parsePermitAnswer({ ref, permitId: 'p', operationId: 'o', effect: 'shell', allow: true })).toThrow(ManagedCommandFormatError)
     expect(() => parseStopCommandRequest({ ref, stopId: 's', cause: 'timeout' })).toThrow(ManagedCommandFormatError)
+  })
+})
+
+
+describe('direct child participant recovery', () => {
+  function chain(): (ManagedCommandRecord | ManagedCommandParticipant)[] {
+    const h = harness()
+    h.command.startTurn({ sessionId: root, startSeq: at(10), messageId: message('prompt'), operationId: h.prompt })
+    const call = brandString<ToolCallId>('call')
+    const activation = h.command.admit({ kind: 'tool', sessionId: root, turnStartSeq: at(10), callId: call, rootCallId: call },
+      { kind: 'activation', childId: brandString<SessionId>('child') })
+    if (!activation.admitted) throw new Error(activation.code)
+    const identity = { version: 1, ref: h.command.ref, operationId: activation.operationId, runId: 'residency',
+      rootSessionId: root, parentSessionId: root, childSessionId: 'child', initialMessageId: 'child-input', callId: call, rootCallId: call }
+    const reserved = parseManagedCommandParticipant({ ...identity, phase: 'reserved' })
+    const bound = parseManagedCommandParticipant({ ...identity, phase: 'bound', startSeq: 2 })
+    const end = { ...identity, phase: 'child-ended', startSeq: 2, liveFromSeq: 2, throughSeq: 8, entrySha256: 'a'.repeat(64) }
+    const returned = parseManagedCommandParticipant({ ...end, phase: 'returned', messageId: 'return', parentEventSeq: 20, parentEntrySha256: 'b'.repeat(64) })
+    return [...h.journal.records, reserved, bound, parseManagedCommandParticipant(end), returned,
+      { ref: h.command.ref, op: 'settled', operationId: activation.operationId, result: 'done' },
+      { ref: h.command.ref, op: 'turn-ended', sessionId: root, startSeq: at(10), endSeq: at(30) },
+      { ref: h.command.ref, op: 'settled', operationId: h.prompt, result: 'done' },
+      { ref: h.command.ref, op: 'cut', kind: 'quiescent', certifies: 'tracked-operations', throughSeq: at(10), operations: 2,
+        turns: [{ sessionId: root, startSeq: at(10), endSeq: at(30), operationId: h.prompt, messageId: message('prompt') }] }]
+  }
+  const wire = (rows: (ManagedCommandRecord | ManagedCommandParticipant)[]) => rows.map((data, seq) => Buffer.from(JSON.stringify({
+    type: 'phase' in data ? 'managed-command/participant' : 'managed-command/record', seq, time: 1,
+    data: 'op' in data && data.op === 'cut' ? { ...data, throughSeq: seq - 1 } : data,
+  }) + '\n'))
+  it('uses the same reducer and requires settlement after the returned phase', () => {
+    const rows = chain()
+    expect(recoverPriorCommand(rows)).toMatchObject({ state: 'cut' })
+    expect(recoverEncodedPriorCommand(wire(rows))).toMatchObject({ state: 'cut' })
+    for (let i = 4; i <= 8; i++) expect(recoverEncodedPriorCommand(wire(rows.slice(0, i)))).toMatchObject({ state: 'unresolved' })
+  })
+  it.each(['call', 'owner', 'run', 'child', 'range', 'digest', 'phase', 'settled-early'] as const)('refuses %s evidence rather than releasing the root', (mutation) => {
+    const rows = chain()
+    if (mutation === 'call') rows[4] = { ...rows[4], callId: 'other' } as ManagedCommandParticipant
+    if (mutation === 'owner') rows[4] = { ...rows[4], parentSessionId: 'other' } as ManagedCommandParticipant
+    if (mutation === 'run') rows[5] = { ...rows[5], runId: 'other' } as ManagedCommandParticipant
+    if (mutation === 'child') rows[5] = { ...rows[5], childSessionId: 'other' } as ManagedCommandParticipant
+    if (mutation === 'range') rows[6] = { ...rows[6], liveFromSeq: 3 } as ManagedCommandParticipant
+    if (mutation === 'digest') rows[7] = { ...rows[7], entrySha256: 'c'.repeat(64) } as ManagedCommandParticipant
+    if (mutation === 'phase') rows.splice(6, 1)
+    if (mutation === 'settled-early') rows.splice(5, 0, rows[8]!)
+    expect(recoverPriorCommand(rows)).toMatchObject({ state: 'unresolved' })
+    expect(recoverEncodedPriorCommand(wire(rows))).toMatchObject({ state: 'unresolved' })
+  })
+  it.each([{ version: 2 }, { extra: true }, { phase: 'unknown' }, { operationId: '' }])('refuses nonclosed participant DTO %j', (delta) => {
+    expect(() => parseManagedCommandParticipant({ ...chain()[4], ...delta })).toThrow()
+  })
+  it('accounts participant envelope bytes in the same predecode aggregate ceiling', () => {
+    const rows = wire(chain())
+    rows[4] = Buffer.concat([Buffer.from(' '.repeat(3 * 1024 * 1024)), rows[4]!])
+    rows[5] = Buffer.concat([Buffer.from(' '.repeat(2 * 1024 * 1024)), rows[5]!])
+    expect(() => recoverEncodedPriorCommand(rows)).toThrow()
   })
 })

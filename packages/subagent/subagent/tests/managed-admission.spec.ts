@@ -448,3 +448,48 @@ it('joins a removed child return once and does not spin on its retained unknown 
   expect(await f.ctx.subagents.waitForTreeWork(f.parent)).toBe(false)
   expect(await f.registration.join()).toHaveLength(1)
 })
+
+
+it('completionOf retains the actual manager completion through the final check', async () => {
+  const f = await fixture(), entered = barrier(), release = barrier()
+  onTestFinished(release.resolve)
+  let actual!: Promise<SubagentCompletionReceipt>
+  const bind = f.participant.bind.bind(f.participant)
+  f.participant.bind = async (b) => {
+    await bind(b); actual = f.ctx.subagents.completionOf(b)
+    expect(() => f.ctx.subagents.completionOf({ ...b })).toThrow()
+  }
+  const complete = f.participant.complete.bind(f.participant)
+  f.participant.complete = async (receipt) => { await complete(receipt); entered.resolve(); await release.promise }
+  const activation = await f.ctx.subagents.startActivation(f.spec)
+  await entered.promise
+  expect(actual).toBe(activation.completion)
+  expect(() => f.ctx.subagents.completionOf({ ...f.binding })).toThrow()
+  let settled = false
+  void actual.then(() => { settled = true })
+  await Promise.resolve(); expect(settled).toBe(false)
+  release.resolve()
+  expect(await actual).toBe(f.completed[0])
+  await activation.result
+})
+
+it('completionOf cannot turn a returned receipt into success after the final owner check fails', async () => {
+  const f = await fixture(), entered = barrier(), release = barrier()
+  onTestFinished(release.resolve)
+  let actual!: Promise<SubagentCompletionReceipt>
+  const bind = f.participant.bind.bind(f.participant)
+  f.participant.bind = async (b) => {
+    await bind(b); actual = f.ctx.subagents.completionOf(b)
+    expect(() => f.ctx.subagents.completionOf({ ...b })).toThrow()
+  }
+  const complete = f.participant.complete.bind(f.participant)
+  f.participant.complete = async (receipt) => { await complete(receipt); entered.resolve(); await release.promise }
+  const activation = await f.ctx.subagents.startActivation(f.spec)
+  void activation.result.catch(() => undefined)
+  await entered.promise
+  expect(f.completed[0]?.state).toBe('joined')
+  f.deny(); release.resolve()
+  expect(await actual).toMatchObject({ state: 'unresolved' })
+  expect(await actual).not.toBe(f.completed[0])
+  await expect(activation.result).rejects.toBeDefined()
+})

@@ -34,6 +34,8 @@ import type {
   HoldAdmission,
   JobId,
   ManagedCommandRecord,
+  ManagedCommandParticipant,
+  CommandJournal,
   OpenCommandRequest,
   OpenRefusal,
   OperationAdmission,
@@ -138,6 +140,21 @@ const recordSchema = z.discriminatedUnion('op', [
   z.strictObject({ ref: refSchema, op: z.literal('abandoned'), byLaunchId: launchId }),
 ])
 
+const participantFields = {
+  version: z.literal(1), ref: refSchema, operationId,
+  runId: idText.transform(value => brandString<import('@deepseek-ai/dsh-subagent').SubagentRunId>(value)),
+  rootSessionId: sessionId, parentSessionId: sessionId, childSessionId: sessionId,
+  initialMessageId: messageId, callId, rootCallId: callId,
+}
+const endFields = { startSeq: seq, liveFromSeq: seq, throughSeq: seq, entrySha256: z.string().regex(/^[a-f0-9]{64}$/) }
+const participantSchema = z.discriminatedUnion('phase', [
+  z.strictObject({ ...participantFields, phase: z.literal('reserved') }),
+  z.strictObject({ ...participantFields, phase: z.literal('bound'), startSeq: seq }),
+  z.strictObject({ ...participantFields, phase: z.literal('child-ended'), ...endFields }),
+  z.strictObject({ ...participantFields, phase: z.literal('returned'), ...endFields,
+    messageId, parentEventSeq: seq, parentEntrySha256: z.string().regex(/^[a-f0-9]{64}$/) }),
+])
+
 const openSchema = z.strictObject({ ref: refSchema, deadlineAt: count, messageId })
 const stopSchema = z.strictObject({ ref: refSchema, stopId, cause: stopCause })
 const answerSchema = z.strictObject({
@@ -193,9 +210,49 @@ export function parseManagedCommandRecord(value: unknown): ManagedCommandRecord 
   return parse(recordSchema, 'record', value)
 }
 
+/**
+ * Parse a required closed direct-child phase.
+ * @param value - decoded participant payload.
+ * @returns exact version-one data; unknown fields and versions refuse.
+ */
+export function parseManagedCommandParticipant(value: unknown): ManagedCommandParticipant {
+  return parse(participantSchema, 'participant', value)
+}
+
+/** Apply the same participant transitions to live accounting and recovered records. */
+function advanceParticipant(
+  states: Map<OperationId, ManagedCommandParticipant>, record: ManagedCommandParticipant,
+  subject: OperationSubject | undefined, cause: OperationCause | undefined,
+): boolean {
+  const old = states.get(record.operationId)
+  if (subject?.kind !== 'activation' || subject.childId !== record.childSessionId
+    || record.parentSessionId !== record.rootSessionId || record.childSessionId === record.rootSessionId) return false
+  if (record.phase === 'reserved') {
+    if (cause?.kind !== 'tool' || cause.sessionId !== record.rootSessionId
+      || cause.callId !== record.callId || cause.rootCallId !== record.rootCallId) return false
+    if (old !== undefined || [...states.values()].some(row => row.runId === record.runId
+      || row.childSessionId === record.childSessionId)) return false
+  } else {
+    if (old === undefined || !sameRef(old.ref, record.ref) || old.version !== record.version
+      || old.runId !== record.runId || old.rootSessionId !== record.rootSessionId
+      || old.parentSessionId !== record.parentSessionId || old.childSessionId !== record.childSessionId
+      || old.initialMessageId !== record.initialMessageId || old.callId !== record.callId
+        || old.rootCallId !== record.rootCallId) return false
+    if (record.phase === 'bound') {
+      if (old.phase !== 'reserved') return false
+    } else if (record.phase === 'child-ended') {
+      if (old.phase !== 'bound' || record.startSeq !== old.startSeq || record.liveFromSeq > record.startSeq
+        || record.throughSeq < record.startSeq) return false
+    } else if (old.phase !== 'child-ended' || old.startSeq !== record.startSeq || old.liveFromSeq !== record.liveFromSeq
+      || old.throughSeq !== record.throughSeq || old.entrySha256 !== record.entrySha256) return false
+  }
+  states.set(record.operationId, record)
+  return true
+}
+
 /** Whether two references name the same command, request, attempt, and launch. */
 function sameRef(left: CommandRef, right: CommandRef): boolean {
-  return left.commandId === right.commandId && left.requestId === right.requestId
+  return left.version === right.version && left.commandId === right.commandId && left.requestId === right.requestId
     && left.attemptId === right.attemptId && left.launchId === right.launchId
 }
 
@@ -212,7 +269,7 @@ function turnKey(session: SessionId, startSeq: SessionSeq): string {
  * @param records - parsed managed-command records in root log order.
  * @returns the first unresolved command, otherwise the last cut command, otherwise none.
  */
-export function recoverPriorCommand(records: Iterable<ManagedCommandRecord>): PriorCommandState {
+export function recoverPriorCommand(records: Iterable<ManagedCommandRecord | ManagedCommandParticipant>): PriorCommandState {
   const recovery = createPriorCommandRecovery()
   for (const record of records) if (recovery.accept(record).done) break
   return recovery.finish()
@@ -227,30 +284,40 @@ export function createPriorCommandRecovery(): PriorCommandRecovery {
   let active: {
     ref: CommandRef
     messageId: MessageId
-    operations: Set<OperationId>
+    operations: Map<OperationId, OperationSubject>
+    participants: Map<OperationId, ManagedCommandParticipant>
+    causes: Map<OperationId, OperationCause>
     seenOperations: Set<OperationId>
     turns: Map<string, TurnStart & { endSeq?: SessionSeq }>
     records: number
     stopping: boolean
   } | undefined
   let finished = false
-  function accept(record: ManagedCommandRecord): { readonly done: boolean } {
+  function accept(record: ManagedCommandRecord | ManagedCommandParticipant): { readonly done: boolean } {
     if (finished) throw new HarnessError('managed-command recovery is finished', 'MANAGED_COMMAND_RECOVERY_FINISHED')
     if (prior.state === 'unresolved') return { done: true }
-    if (record.op === 'opened' && active === undefined) {
+    if ('op' in record && record.op === 'opened' && active === undefined) {
       active = {
-        ref: record.ref, messageId: record.messageId, operations: new Set(), seenOperations: new Set(),
+        ref: record.ref, messageId: record.messageId, operations: new Map(),
+        participants: new Map(), causes: new Map(), seenOperations: new Set(),
         turns: new Map(), records: 1, stopping: false,
       }
       return { done: false }
     }
-    if (active === undefined || record.op === 'opened' || !sameRef(active.ref, record.ref)) {
+    if (active === undefined || ('op' in record && record.op === 'opened') || !sameRef(active.ref, record.ref)) {
       prior = { state: 'unresolved', ref: active?.ref ?? record.ref, abandoned: false }
       return { done: true }
     }
     if (++active.records > MANAGED_COMMAND_LIMITS.records) {
       prior = { state: 'unresolved', ref: active.ref, abandoned: false }
       return { done: true }
+    }
+    if ('phase' in record) {
+      if (!advanceParticipant(active.participants, record,
+        active.operations.get(record.operationId), active.causes.get(record.operationId))) {
+        prior = { state: 'unresolved', ref: active.ref, abandoned: false }
+      }
+      return { done: prior.state === 'unresolved' }
     }
     let consistent = true
     switch (record.op) {
@@ -269,13 +336,15 @@ export function createPriorCommandRecovery(): PriorCommandRecovery {
         consistent = !active.stopping && attributed && !active.seenOperations.has(record.operationId)
           && active.seenOperations.size < MANAGED_COMMAND_LIMITS.operations
         if (consistent) {
-          active.operations.add(record.operationId)
+          active.operations.set(record.operationId, record.subject)
+          active.causes.set(record.operationId, record.cause)
           active.seenOperations.add(record.operationId)
         }
         break
       }
       case 'settled':
-        consistent = active.operations.delete(record.operationId) && record.result !== 'lost'
+        consistent = (active.participants.get(record.operationId)?.phase ?? 'returned') === 'returned'
+          && active.operations.delete(record.operationId) && record.result !== 'lost'
         break
       case 'turn-started': {
         const key = turnKey(record.sessionId, record.startSeq)
@@ -302,7 +371,8 @@ export function createPriorCommandRecovery(): PriorCommandRecovery {
         break
       case 'cut': {
         const turns = [...active.turns.values()]
-        consistent = active.operations.size === 0 && active.seenOperations.size > 0
+        consistent = [...active.participants.values()].every(row => row.phase === 'returned')
+          && active.operations.size === 0 && active.seenOperations.size > 0
           && active.seenOperations.size === record.operations
           && record.kind === (active.stopping ? 'stopped' : 'quiescent')
           && record.turns.length === turns.length && turns.every((turn, i) => {
@@ -335,9 +405,10 @@ export function createPriorCommandRecovery(): PriorCommandRecovery {
   }
 }
 
-const entrySchema = z.strictObject({
-  type: z.literal('managed-command/record'), seq: count, time: count, data: recordSchema,
-})
+const entrySchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('managed-command/record'), seq: count, time: count, data: recordSchema }),
+  z.strictObject({ type: z.literal('managed-command/participant'), seq: count, time: count, data: participantSchema }),
+])
 
 /** Fail closed without reflecting untrusted bytes in the error. */
 function invalidEntry(): never {
@@ -386,11 +457,11 @@ export function createEncodedPriorCommandRecovery(): EncodedPriorCommandRecovery
       const parsed = entrySchema.safeParse(value)
       if (!parsed.success) invalidEntry()
       const envelope = parsed.data
-      if (envelope.seq <= previousSeq || (previousSeq === -1 && envelope.data.op !== 'opened')) invalidEntry()
+      if (envelope.seq <= previousSeq || (previousSeq === -1 && (envelope.type !== 'managed-command/record' || envelope.data.op !== 'opened'))) invalidEntry()
       previousSeq = envelope.seq
-      if (envelope.data.op === 'cut' && envelope.data.throughSeq !== envelope.seq - 1) invalidEntry()
+      if (envelope.type === 'managed-command/record' && envelope.data.op === 'cut' && envelope.data.throughSeq !== envelope.seq - 1) invalidEntry()
       done = recovery.accept(envelope.data).done
-      afterCut = !done && envelope.data.op === 'cut'
+      afterCut = !done && envelope.type === 'managed-command/record' && envelope.data.op === 'cut'
       return { done }
     },
     finish() {
@@ -453,6 +524,8 @@ export class ManagedCommand {
   readonly #time: ForwardTime
   readonly #deadlineAt: number
   readonly #operations = new Map<OperationId, OperationSubject>()
+  readonly #participants = new Map<OperationId, ManagedCommandParticipant>()
+  readonly #causes = new Map<OperationId, OperationCause>()
   readonly #turns = new Map<string, TurnStart & { endSeq?: SessionSeq }>()
   readonly #permits = new Map<PermitId, PermitEntry>()
   readonly #finish: (result: CommandResult) => void
@@ -514,13 +587,37 @@ export class ManagedCommand {
   }
 
   /**
+   * Append an explicitly owned participant phase through the same bounded ledger.
+   * The owning journal may refuse a phase not issued by its retained H1 adapter.
+   * @param record - exact participant transition for this command.
+   * @returns whether the phase was recorded; refusal leaves the command unresolved.
+   */
+  recordParticipant(record: ManagedCommandParticipant): boolean {
+    if (!this.#accounting() || !sameRef(record.ref, this.ref)) return false
+    const parsed = parseManagedCommandParticipant(record)
+    const next = new Map(this.#participants)
+    if (!advanceParticipant(next, parsed, this.#operations.get(parsed.operationId), this.#causes.get(parsed.operationId))) return false
+    if (this.#appendRecord(record) === undefined) return false
+    this.#participants.set(parsed.operationId, parsed)
+    return true
+  }
+
+  /**
+   * Confirm the exact in-process writer owner for an adapter attachment.
+   * @param journal - retained journal, never a reconstructed view.
+   * @returns whether this command was constructed with that exact journal.
+   */
+  ownsJournal(journal: CommandJournal): boolean { return this.#ports.journal === journal }
+
+  /**
    * Record that an operation ended. Unused permits of the operation are revoked.
    * @param id - operation to settle.
    * @param result - reported end; `lost` makes the command unresolved.
    * @returns whether this call settled the operation; false for an unknown or settled one, or a terminal command.
    */
   settle(id: OperationId, result: OperationResult): boolean {
-    if (!this.#accounting() || !this.#operations.has(id)) return false
+    if (!this.#accounting() || !this.#operations.has(id)
+      || (result !== 'lost' && (this.#participants.get(id)?.phase ?? 'returned') !== 'returned')) return false
     if (this.#append({ op: 'settled', operationId: id, result }) === undefined) return false
     this.#operations.delete(id)
     for (const entry of this.#permits.values()) {
@@ -706,6 +803,7 @@ export class ManagedCommand {
     }
     this.#admitted++
     this.#operations.set(id, subject)
+    this.#causes.set(id, cause)
     return { admitted: true, operationId: id }
   }
 
@@ -820,20 +918,31 @@ export class ManagedCommand {
 
   /** Append within the aggregate bounds; undefined means the command became unresolved. */
   #append(body: RecordBody): SessionSeq | undefined {
+    return this.#appendRecord({ ref: this.ref, ...body })
+  }
+
+  #appendRecord(record: ManagedCommandRecord | ManagedCommandParticipant): SessionSeq | undefined {
     /* v8 ignore next 4 -- the operation and turn ceilings currently permit fewer than 8192 records. */
     if (this.#records >= MANAGED_COMMAND_LIMITS.records) {
       this.#fail('capacity-exceeded')
       return undefined
     }
     try {
-      const record: ManagedCommandRecord = { ref: this.ref, ...body }
-      const entryBytes = this.#ports.journal.encodedBytes(record)
+      const participantPort = this.#ports.journal.participants
+      const entryBytes = 'phase' in record
+        ? participantPort?.encodedBytes(record)
+        : this.#ports.journal.encodedBytes(record)
+      if (entryBytes === undefined) throw new HarnessError('Participant journal is unavailable', 'MANAGED_COMMAND_PARTICIPANT')
       const bytes = this.#bytes + entryBytes
       if (!Number.isSafeInteger(entryBytes) || entryBytes <= 0 || bytes > MANAGED_COMMAND_LIMITS.encodedBytes) {
         this.#fail('capacity-exceeded')
         return undefined
       }
-      const position = this.#ports.journal.append(record)
+      let position: SessionSeq
+      if ('phase' in record) {
+        if (participantPort === undefined) throw new HarnessError('Participant journal is unavailable', 'MANAGED_COMMAND_PARTICIPANT')
+        position = participantPort.append(record)
+      } else position = this.#ports.journal.append(record)
       this.#records++
       this.#bytes = bytes
       return position
@@ -845,7 +954,8 @@ export class ManagedCommand {
 
   /** Select the cut synchronously when nothing tracked remains. */
   #sealIfEmpty(): void {
-    if (!this.#accounting() || this.#operations.size > 0 || this.#openTurns > 0 || this.#holds > 0) return
+    if (!this.#accounting() || this.#operations.size > 0 || this.#openTurns > 0 || this.#holds > 0
+      || [...this.#participants.values()].some(row => row.phase !== 'returned')) return
     if (this.#phase === 'open' && this.#closed() !== undefined) return
     const kind = this.#phase === 'open' ? 'quiescent' : 'stopped'
     this.#phase = 'sealed'

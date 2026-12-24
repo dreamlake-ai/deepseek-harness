@@ -55,7 +55,7 @@ import { subagentCatalogProjectionDefinition } from './catalog.ts'
 import { ROOT_AGENT_NAME } from './names.ts'
 
 export type * from './admission.ts'
-import type { SubagentAdmission, SubagentAdmissionRegistration } from './admission.ts'
+import type { SubagentAdmission, SubagentAdmissionRegistration, SubagentChildBinding, SubagentCompletionReceipt } from './admission.ts'
 
 export type {} from './catalog.ts'
 export type {} from './projection.ts'
@@ -239,6 +239,16 @@ export class SubagentRuntime extends TypertRemoteService {
     const registration = this.requireManager().attachAdmission(root, admission)
     this.ctx.effect(() => async () => { await registration.dispose() }, 'subagents.attachAdmission()')
     return registration
+  }
+
+  /**
+   * Retain the actual completion of an exact currently managed child binding.
+   * @param binding - original binding issued to the registered admission owner.
+   * @returns the manager-owned promise, resolved only after final completion checks.
+   * @throws when the binding is copied, foreign or no longer owned.
+   */
+  completionOf(binding: SubagentChildBinding): Promise<SubagentCompletionReceipt> {
+    return this.requireManager().completionOf(binding)
   }
 
   /**

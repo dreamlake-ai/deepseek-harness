@@ -233,6 +233,23 @@ export class SubagentManager {
   }
 
   /**
+   * Read the actual manager-owned join for an exact retained binding.
+   * @param binding - original object issued before initial child input.
+   * @returns the retained completion promise; never a caller-provided promise.
+   */
+  completionOf(binding: SubagentChildBinding): Promise<SubagentCompletionReceipt> {
+    const owner = this.admissions.get(binding.request.root)
+    const entry = [...owner?.entries ?? []].find(item => item.binding === binding)
+    if (owner === undefined || entry === undefined || entry.owner !== owner || entry.request !== binding.request
+      || entry.activation?.kind !== 'local' || entry.activation.handle.agent !== binding.child
+      || binding.child.session !== binding.session || this.ctx.agents.get(binding.child.id) !== binding.child) {
+      throw new SubagentError('managed child binding is not retained by this owner', 'ADMISSION_REFUSED')
+    }
+    this.assertManaged(entry, false)
+    return entry.done.promise
+  }
+
+  /**
    * Refuse unsupported managed paths before a provider or child starts.
    * @param spec - Exact requested child activation.
    * @param provider - Current registered provider.

@@ -400,6 +400,8 @@ type SubagentDescendantListEntry = SubagentListEntry & {
 <a id="the-terminal-result-subagentresult"></a>
 
 
+必须在原始绑定回调中，从发出绑定的确切服务取得 `completionOf(binding)`。它返回所保留的管理器 promise，拒绝复制、外来或已退出的绑定。仅等待参与者 `complete` 回调并不足够：管理器随后仍检查当前所有权及最终子序号。最终检查失败时，真实完成回执为未解决，即便参与者已经记录返回回执。
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -455,6 +457,14 @@ resolveMaxDepth(configured?: number | 'provider-managed'): number | undefined
  * @returns close, join and disposal of that exact registration.
  */
 attachAdmission(root: Agent, admission: SubagentAdmission): SubagentAdmissionRegistration
+
+/**
+ * Retain the actual completion of an exact currently managed child binding.
+ * @param binding - original binding issued to the registered admission owner.
+ * @returns the manager-owned promise, resolved only after final completion checks.
+ * @throws when the binding is copied, foreign or no longer owned.
+ */
+completionOf(binding: SubagentChildBinding): Promise<SubagentCompletionReceipt>
 
 /**
  * Start a local child under its reserved identity.

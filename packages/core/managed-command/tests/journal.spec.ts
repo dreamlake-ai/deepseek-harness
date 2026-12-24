@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { buildSessionHeader, KNOWN_SESSION_EVENT_TYPES, SessionSeq, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, KNOWN_SESSION_EVENT_TYPES, SessionSeq, SessionLogOffset, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -108,6 +108,18 @@ describe('required root owning journal', () => {
     const prior = await createSessionCommandJournal(next.session, f.ctx.sessionPersistence)
     expect(prior).toMatchObject({ status: 'ready', prior: { state: 'cut', ref, cut: { operations: 1 } } })
     await expect(next.view.acknowledge()).rejects.toMatchObject({ code: 'SESSION_DURABLE_LOG_ROUTE_GAP' })
+  })
+
+  it('keeps root-only inbox recovery free of participant random reads', async () => {
+    const f = await fixture('none', [
+      { type: 'agent/inbox/spliced', seq: SessionSeq(2), time: 3,
+        data: { target: 'next-turn', start: 0, inserted: [] } },
+    ])
+    const reads = vi.spyOn(f.session, 'readEvents')
+    expect(await createSessionCommandJournal(f.session, f.ctx.sessionPersistence)).toMatchObject({
+      status: 'ready', prior: { state: 'none' },
+    })
+    expect(reads.mock.calls).toEqual([[SessionLogOffset(f.session.seq - 1), f.session.seq]])
   })
 
   it('commits the exact measured immutable envelope once despite caller mutation and clock change', async () => {
@@ -220,6 +232,17 @@ describe('required root owning journal', () => {
       events: [{ type: 'managed-command/record', seq: 0, time: 1, data: JSON.parse(JSON.stringify(opened())) }] }
     const prior = new Set(KNOWN_SESSION_EVENT_TYPES); prior.delete('managed-command/record')
     expect([...KNOWN_SESSION_EVENT_TYPES].filter(type => !prior.has(type))).toEqual(['managed-command/record'])
+    expect(() => restoreReleasedV4Artifact(artifact, prior)).toThrow(/unknown event type/)
+    expect(() => sessionFormatCatalogOptions.restoreCurrent(artifact)).not.toThrow()
+  })
+
+  it('old known sets refuse the required participant discriminator independently of the record type', () => {
+    const artifact = { header: { version: 4, id: 'root', createdAt: 1, isSeeded: false, delegationDepth: 0 }, inheritedEventCount: 0,
+      events: [{ type: 'managed-command/participant', seq: 0, time: 1, data: { version: 1, phase: 'reserved', ref,
+        operationId: 'op', runId: 'run', rootSessionId: 'root', parentSessionId: 'root', childSessionId: 'child',
+        initialMessageId: 'initial', callId: 'call', rootCallId: 'call' } }] }
+    const prior = new Set(KNOWN_SESSION_EVENT_TYPES); prior.delete('managed-command/participant')
+    expect(prior.has('managed-command/record')).toBe(true)
     expect(() => restoreReleasedV4Artifact(artifact, prior)).toThrow(/unknown event type/)
     expect(() => sessionFormatCatalogOptions.restoreCurrent(artifact)).not.toThrow()
   })
