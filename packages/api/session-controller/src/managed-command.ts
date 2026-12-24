@@ -214,6 +214,7 @@ export class ManagedSessionCommands {
   }
 
   /**
+   * Answer an offered permit through its exact owner peer.
    * @param invocation - current exact owner peer.
    * @param request - exact permit identity.
    * @returns whether the ledger accepted it.
@@ -230,6 +231,7 @@ export class ManagedSessionCommands {
   }
 
   /**
+   * Stop the exact retained command and join its owned work.
    * @param invocation - current owner; cleanup may come from a replacement connection.
    * @param request - exact stop identity.
    * @returns joined ledger stop state.
@@ -242,6 +244,7 @@ export class ManagedSessionCommands {
   }
 
   /**
+   * Read retained command status without activating its Agent.
    * @param invocation - current owner.
    * @param address - observed identity.
    * @returns retained status without Agent activation or writer acquisition.

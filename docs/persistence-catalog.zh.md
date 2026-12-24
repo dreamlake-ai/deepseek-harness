@@ -3783,13 +3783,13 @@ SHA-256: `f221188c355f51c6340acc212ef7b79fdd33195bc4c32bae06ea1a05f91fa39f`
 
 <a id="persistence-type-commandref"></a>
 
-<a id="persistence-type-packagescoremanaged-commandsrctypestscommandref"></a>
+<a id="persistence-type-packagescoremanaged-commandsrcwiretscommandref"></a>
 
 ### `CommandRef`
 
 SHA-256: `ec22c9b3ba5fea7e3d8176a249a61765f6522092eda40e6f9fdc647634bce0eb`
 
-来源：[`packages/core/managed-command/src/types.ts`](../packages/core/managed-command/src/types.ts)
+来源：[`packages/core/managed-command/src/wire.ts`](../packages/core/managed-command/src/wire.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -3819,13 +3819,13 @@ SHA-256: `ada310bf0bdb8fed51f3b56ea63f6ea6b18bbd587f04fccb63a14ab0b2a24e05`
 
 <a id="persistence-type-commandturn"></a>
 
-<a id="persistence-type-packagescoremanaged-commandsrctypestscommandturn"></a>
+<a id="persistence-type-packagescoremanaged-commandsrcwiretscommandturn"></a>
 
 ### `CommandTurn`
 
 SHA-256: `4efa3d3ab30d9de028b1d3d7308a3694b140f61d29faa872db1a28de79b92138`
 
-来源：[`packages/core/managed-command/src/types.ts`](../packages/core/managed-command/src/types.ts)
+来源：[`packages/core/managed-command/src/wire.ts`](../packages/core/managed-command/src/wire.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -5571,7 +5571,7 @@ SHA-256: `672c4aa2a9b736e3d6e5da6346d2e2ed5e3573f2d0baafa18e7407c9f3fee3db`
 
 <a id="persistence-type-sha256-8cc302d84abaec87f315105dccffcca5f026d9671cb4628f91b8c4a565e9d4f0"></a>
 
-<a id="persistence-type-packagescoremanaged-commandsrctypestsstopcause"></a>
+<a id="persistence-type-packagescoremanaged-commandsrcwiretsstopcause"></a>
 
 <a id="persistence-type-stopcause"></a>
 
@@ -5579,7 +5579,7 @@ SHA-256: `672c4aa2a9b736e3d6e5da6346d2e2ed5e3573f2d0baafa18e7407c9f3fee3db`
 
 SHA-256: `8cc302d84abaec87f315105dccffcca5f026d9671cb4628f91b8c4a565e9d4f0`
 
-来源：[`packages/core/managed-command/src/types.ts`](../packages/core/managed-command/src/types.ts)
+来源：[`packages/core/managed-command/src/wire.ts`](../packages/core/managed-command/src/wire.ts)
 
 以下类型之一：
 
@@ -6221,6 +6221,8 @@ SHA-256: `5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78`
 
 <a id="persistence-type-jobid"></a>
 
+<a id="persistence-type-managedcommandid"></a>
+
 <a id="persistence-type-messagefeedbackversion"></a>
 
 <a id="persistence-type-messageid"></a>
@@ -6233,21 +6235,21 @@ SHA-256: `5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78`
 
 <a id="persistence-type-packagescompactioncompactionsrcbrandtscompactionid"></a>
 
-<a id="persistence-type-packagescoremanaged-commandsrctypestscommandattemptid"></a>
-
-<a id="persistence-type-packagescoremanaged-commandsrctypestscommandid"></a>
-
-<a id="persistence-type-packagescoremanaged-commandsrctypestscommandlaunchid"></a>
-
-<a id="persistence-type-packagescoremanaged-commandsrctypestscommandrequestid"></a>
-
 <a id="persistence-type-packagescoremanaged-commandsrctypestsgoalid"></a>
 
 <a id="persistence-type-packagescoremanaged-commandsrctypestsjobid"></a>
 
-<a id="persistence-type-packagescoremanaged-commandsrctypestsoperationid"></a>
+<a id="persistence-type-packagescoremanaged-commandsrcwiretscommandattemptid"></a>
 
-<a id="persistence-type-packagescoremanaged-commandsrctypestsstopid"></a>
+<a id="persistence-type-packagescoremanaged-commandsrcwiretscommandlaunchid"></a>
+
+<a id="persistence-type-packagescoremanaged-commandsrcwiretscommandrequestid"></a>
+
+<a id="persistence-type-packagescoremanaged-commandsrcwiretsmanagedcommandid"></a>
+
+<a id="persistence-type-packagescoremanaged-commandsrcwiretsoperationid"></a>
+
+<a id="persistence-type-packagescoremanaged-commandsrcwiretsstopid"></a>
 
 <a id="persistence-type-packagescoresessionsrcretired-eventstsworkflowrunid"></a>
 
@@ -6335,7 +6337,7 @@ SHA-256: `5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78`
 
 SHA-256: `4cd48f3e5108bd6ebedf7301c3638839b8b2b9db8dbd493974177fbdeb91a01b`
 
-来源：[`packages/api/session-controller/src/types.ts`](../packages/api/session-controller/src/types.ts) · [`packages/attachment/attachment/src/brand.ts`](../packages/attachment/attachment/src/brand.ts) · [`packages/compaction/compaction/src/brand.ts`](../packages/compaction/compaction/src/brand.ts) · [`packages/core/managed-command/src/types.ts`](../packages/core/managed-command/src/types.ts) · [`packages/core/session/src/retired-events.ts`](../packages/core/session/src/retired-events.ts) · [`packages/core/session/src/types.ts`](../packages/core/session/src/types.ts) · [`packages/experimental/webhook/src/brand.ts`](../packages/experimental/webhook/src/brand.ts) · [`packages/feedback/message-feedback/src/types.ts`](../packages/feedback/message-feedback/src/types.ts) · [`packages/goal/goal/src/types.ts`](../packages/goal/goal/src/types.ts) · [`packages/interaction/action-cards/src/types.ts`](../packages/interaction/action-cards/src/types.ts) · [`packages/interaction/commands/src/brand.ts`](../packages/interaction/commands/src/brand.ts) · [`packages/interaction/user-approval/src/types.ts`](../packages/interaction/user-approval/src/types.ts) · [`packages/jobs/jobs/src/brand.ts`](../packages/jobs/jobs/src/brand.ts) · [`packages/llm/llm-retry/src/brand.ts`](../packages/llm/llm-retry/src/brand.ts) · [`packages/llm/llm/src/brand.ts`](../packages/llm/llm/src/brand.ts) · [`packages/schedule/schedule/src/types.ts`](../packages/schedule/schedule/src/types.ts) · [`packages/session/session-title/src/types.ts`](../packages/session/session-title/src/types.ts) · [`packages/subagent/subagent/src/types.ts`](../packages/subagent/subagent/src/types.ts) · [`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
+来源：[`packages/api/session-controller/src/types.ts`](../packages/api/session-controller/src/types.ts) · [`packages/attachment/attachment/src/brand.ts`](../packages/attachment/attachment/src/brand.ts) · [`packages/compaction/compaction/src/brand.ts`](../packages/compaction/compaction/src/brand.ts) · [`packages/core/managed-command/src/types.ts`](../packages/core/managed-command/src/types.ts) · [`packages/core/managed-command/src/wire.ts`](../packages/core/managed-command/src/wire.ts) · [`packages/core/session/src/retired-events.ts`](../packages/core/session/src/retired-events.ts) · [`packages/core/session/src/types.ts`](../packages/core/session/src/types.ts) · [`packages/experimental/webhook/src/brand.ts`](../packages/experimental/webhook/src/brand.ts) · [`packages/feedback/message-feedback/src/types.ts`](../packages/feedback/message-feedback/src/types.ts) · [`packages/goal/goal/src/types.ts`](../packages/goal/goal/src/types.ts) · [`packages/interaction/action-cards/src/types.ts`](../packages/interaction/action-cards/src/types.ts) · [`packages/interaction/commands/src/brand.ts`](../packages/interaction/commands/src/brand.ts) · [`packages/interaction/user-approval/src/types.ts`](../packages/interaction/user-approval/src/types.ts) · [`packages/jobs/jobs/src/brand.ts`](../packages/jobs/jobs/src/brand.ts) · [`packages/llm/llm-retry/src/brand.ts`](../packages/llm/llm-retry/src/brand.ts) · [`packages/llm/llm/src/brand.ts`](../packages/llm/llm/src/brand.ts) · [`packages/schedule/schedule/src/types.ts`](../packages/schedule/schedule/src/types.ts) · [`packages/session/session-title/src/types.ts`](../packages/session/session-title/src/types.ts) · [`packages/subagent/subagent/src/types.ts`](../packages/subagent/subagent/src/types.ts) · [`packages/team/agent-team/src/types.ts`](../packages/team/agent-team/src/types.ts)
 
 `string`
 
