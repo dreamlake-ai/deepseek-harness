@@ -263,3 +263,33 @@ export interface CommandPorts {
   readonly journal: CommandJournal
   readonly authority: PermitAuthority
 }
+
+/** Incremental use of the same causal reducer as batch recovery. */
+export interface PriorCommandRecovery {
+  /**
+   * Accept one validated record without declaring end of input.
+   * @param record - trusted immutable decoded record in root log order.
+   * @returns `done` when unresolved evidence forbids pulling more input.
+   */
+  accept(record: ManagedCommandRecord): { readonly done: boolean }
+  /**
+   * Seal input; an open command stays unresolved.
+   * @returns the retained causal state.
+   */
+  finish(): PriorCommandState
+}
+
+/** Incremental recovery from exact bounded UTF-8 required-entry bytes. */
+export interface EncodedPriorCommandRecovery {
+  /**
+   * Account and validate one complete LF-terminated entry before reducing it.
+   * @param entry - exact independently owned raw entry bytes.
+   * @returns `done` when unresolved evidence forbids pulling more input.
+   */
+  acceptEntry(entry: Uint8Array): { readonly done: boolean }
+  /**
+   * Seal input, preserving unresolved active work.
+   * @returns the retained causal state.
+   */
+  finish(): PriorCommandState
+}

@@ -33,6 +33,7 @@ import {
   type SessionPersistenceSnapshot, type SessionPersistenceStatOptions,
   type SessionPersistenceRevision as PersistenceRevision,
 } from '@deepseek-ai/dsh-session-persistence'
+import { readDurableEntries } from './durable-replay.ts'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState } from './storage.ts'
 import { SessionWriteLease } from './lease.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -1047,6 +1048,25 @@ export class JsonlSessionPersistence extends SessionPersistence {
       `${reason} (raw log: ${selected.sourcePath})`,
       { kind: 'jsonl', path: selected.sourcePath },
     )
+  }
+
+  /**
+   * Select and read the current artifact without flushing or repairing it.
+   * @param id - exact owning Session identity.
+   * @param through - previously acknowledged last sequence.
+   * @param signal - optional cancellation.
+   * @returns bounded original event rows.
+   */
+  async *durableEntries(id: SessionId, through: number, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+    const path = await this.resolveCurrentLog(id, signal)
+    signal?.throwIfAborted()
+    if (path === undefined) throw new SessionPersistenceNotFoundError(id)
+    yield* readDurableEntries(path, id, through, signal)
+    // The selected inode can remain unchanged while another generation or
+    // project becomes authoritative. Completion requires fresh selection too.
+    const currentPath = await this.resolveCurrentLog(id, signal)
+    signal?.throwIfAborted()
+    if (currentPath !== path) throw new SessionPersistenceCorruptionError('bounded durable replay refused: current artifact selection changed', {})
   }
 
   /**

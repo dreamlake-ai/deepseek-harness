@@ -11,6 +11,8 @@ import {
   parsePermitAnswer,
   parseStopCommandRequest,
   recoverPriorCommand,
+  createPriorCommandRecovery,
+  createEncodedPriorCommandRecovery,
   recoverEncodedPriorCommand,
 } from '../src/index.ts'
 import type {
@@ -722,6 +724,35 @@ describe('bounded encoded recovery', () => {
     await h.command.result
     return h.journal.records
   }
+
+  it('uses the same reducer incrementally without treating an intermediate open as EOF', async () => {
+    const records = await closed()
+    const logical = createPriorCommandRecovery()
+    const encoded = createEncodedPriorCommandRecovery()
+    for (const [i, record] of records.entries()) {
+      expect(logical.accept(record)).toEqual({ done: false })
+      expect(encoded.acceptEntry(bytes(record, i))).toEqual({ done: false })
+    }
+    expect(logical.finish()).toEqual(recoverPriorCommand(records))
+    expect(encoded.finish()).toEqual(recoverEncodedPriorCommand(records.map(bytes)))
+    expect(() => logical.accept(records[0]!)).toThrow()
+    expect(() => encoded.acceptEntry(bytes(records[0]!, 0))).toThrow()
+  })
+
+  it('stops incremental consumption at unresolved evidence and does not inspect a later invalid tail', () => {
+    const h = harness()
+    const logical = createPriorCommandRecovery()
+    const encoded = createEncodedPriorCommandRecovery()
+    for (const [i, record] of h.journal.records.entries()) {
+      logical.accept(record)
+      encoded.acceptEntry(bytes(record, i))
+    }
+    const abandoned: ManagedCommandRecord = { ref: reference(), op: 'abandoned', byLaunchId: brandString<CommandLaunchId>('later') }
+    expect(logical.accept(abandoned)).toEqual({ done: true })
+    expect(encoded.acceptEntry(bytes(abandoned, h.journal.records.length))).toEqual({ done: true })
+    expect(encoded.acceptEntry(new Uint8Array(LIMITS.encodedBytes + 1))).toEqual({ done: true })
+    expect(encoded.finish()).toEqual(logical.finish())
+  })
 
   it('accounts and recovers the same required bytes, including ordinary-event sequence gaps', async () => {
     const records = await closed()

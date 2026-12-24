@@ -2,7 +2,7 @@
  * Durability view of one live Session's owning writer, returned by
  * `SessionPersistence.durableLog`. It encodes and acknowledges through the
  * writer that already stores the Session's published events; it never writes
- * events itself and never reads the stored log back.
+ * events itself. Its bounded iterator reads only a previously acknowledged artifact.
  * @module @deepseek-ai/dsh-session-persistence/durable-log
  */
 
@@ -35,4 +35,15 @@ export interface SessionDurableLog {
    * @throws the writer's own failure, unchanged, when a pending write or fsync fails.
    */
   acknowledge(): Promise<SessionDurableAck>
+  /**
+   * Read original current-format rows through the last successful acknowledgement.
+   * This optional operation never flushes, repairs, or advances work. JSONL refuses
+   * changed sources and scans exceeding 4 MiB plaintext (all rows), 64 MiB physical
+   * bytes, 8,192 rows, a 64 KiB header, or 65,536 compressed frames.
+   * Consumers must exhaust the iterator for complete validation or return it to
+   * close resources; yielded rows alone do not certify a complete replay.
+   * @param options - optional cancellation of the owned read and decoder.
+   * @returns independently owned raw UTF-8 rows including LF, without the header.
+   */
+  entries?(options?: { readonly signal?: AbortSignal }): AsyncIterable<Uint8Array>
 }

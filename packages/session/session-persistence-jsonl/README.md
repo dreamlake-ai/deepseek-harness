@@ -100,6 +100,12 @@ Historical `stat` and `list` revisions require metadata work proportional to the
 
 `durableLog(session)` uses the existing single writer, not an independent readback. A view requires that writer to be bound by Session publication or a routed live event. Acknowledgement drains buffered events, waits for file synchronization and any torn-tail repair, and rechecks writer ownership before returning. It certifies only the unbroken live range from the exact Session object, never inherited rows or externally appended replacements. Both `none` and `zstd` use the same logical row bytes; compression does not change the receipt.
 
+### Bounded original-row scans
+
+After a successful owning acknowledgement, `entries({ signal })` reads original rows without another flush, repair, or write. It validates current physical framing and installed event-local data without retaining a history array; full history relationships belong to normal Session restoration. Callers must perform the normal restore and journal validation required for effects; this iterator is not restored-Session authority. Required unknown events refuse, including an unregistered managed-command discriminator. Exhaustion is required for whole-scan validation; after joining the reader, completion also requires the same current artifact selection. A new generation, opposite compression, or duplicate project artifact suppresses completion even if the original file is unchanged. Early return joins the file and public zstd decoder; its prefix is not effect authority.
+
+Each scan permits at most 64 MiB physical bytes, 4 MiB total plaintext, 8,192 rows including the header, a 64 KiB header, and 65,536 compressed frames. Header, ordinary, inherited and managed bytes all count before decode or JSON parsing. The zstd window is limited to 4 MiB. Reads use 16 KiB chunks and require a repository-supported Node zstd runtime. These conservative limits may refuse histories accepted by normal readers. Any source identity or metadata change during the scan, including an append, refuses completion. After writes settle, obtain a new owning acknowledgement and start a fresh scan; a failed scan never repairs or retries itself.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

@@ -18,6 +18,8 @@ import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { z } from 'zod'
 import type {
   AdmissionRefusal,
+  PriorCommandRecovery,
+  EncodedPriorCommandRecovery,
   CommandAttemptId,
   CommandCut,
   CommandId,
@@ -209,21 +211,36 @@ function turnKey(session: SessionId, startSeq: SessionSeq): string {
  * @returns the first unresolved command, otherwise the last cut command, otherwise none.
  */
 export function recoverPriorCommand(records: Iterable<ManagedCommandRecord>): PriorCommandState {
+  const recovery = createPriorCommandRecovery()
+  for (const record of records) if (recovery.accept(record).done) break
+  return recovery.finish()
+}
+
+/**
+ * Incremental causal recovery with the same transitions as batch recovery.
+ * @returns one single-use input reducer; finish seals its retained result.
+ */
+export function createPriorCommandRecovery(): PriorCommandRecovery {
   let prior: PriorCommandState = { state: 'none' }
   let active: {
     ref: CommandRef; messageId: MessageId; operations: Set<OperationId>; seenOperations: Set<OperationId>
     turns: Map<string, TurnStart & { endSeq?: SessionSeq }>; records: number; stopping: boolean
   } | undefined
-  for (const record of records) {
+  let finished = false
+  function accept(record: ManagedCommandRecord): { readonly done: boolean } {
+    if (finished) throw new Error('managed-command recovery is finished')
+    if (prior.state === 'unresolved') return { done: true }
     if (record.op === 'opened' && active === undefined) {
       active = { ref: record.ref, messageId: record.messageId, operations: new Set(), seenOperations: new Set(), turns: new Map(), records: 1, stopping: false }
-      continue
+      return { done: false }
     }
     if (active === undefined || record.op === 'opened' || !sameRef(active.ref, record.ref)) {
-      return { state: 'unresolved', ref: active?.ref ?? record.ref, abandoned: false }
+      prior = { state: 'unresolved', ref: active?.ref ?? record.ref, abandoned: false }
+      return { done: true }
     }
     if (++active.records > MANAGED_COMMAND_LIMITS.records) {
-      return { state: 'unresolved', ref: active.ref, abandoned: false }
+      prior = { state: 'unresolved', ref: active.ref, abandoned: false }
+      return { done: true }
     }
     let consistent = true
     switch (record.op) {
@@ -296,10 +313,16 @@ export function recoverPriorCommand(records: Iterable<ManagedCommandRecord>): Pr
         assertNever(record, 'managed-command record')
     }
     if (!consistent && active !== undefined) prior = { state: 'unresolved', ref: active.ref, abandoned: false }
-    if (prior.state === 'unresolved') return prior
+    return { done: prior.state === 'unresolved' }
   }
-  if (active !== undefined) return { state: 'unresolved', ref: active.ref, abandoned: false }
-  return prior
+  return {
+    accept,
+    finish() {
+      finished = true
+      if (prior.state !== 'unresolved' && active !== undefined) prior = { state: 'unresolved', ref: active.ref, abandoned: false }
+      return prior
+    },
+  }
 }
 
 const entrySchema = z.strictObject({
@@ -319,13 +342,28 @@ function invalidEntry(): never {
  * @throws ManagedCommandFormatError for invalid framing, shape, positions or encoded limits.
  */
 export function recoverEncodedPriorCommand(entries: Iterable<Uint8Array>): PriorCommandState {
-  function* records(): Generator<ManagedCommandRecord> {
-    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-    let previousSeq = -1
-    let bytes = 0
-    let count = 0
-    let afterCut = false
-    for (const entry of entries) {
+  const recovery = createEncodedPriorCommandRecovery()
+  for (const entry of entries) if (recovery.acceptEntry(entry).done) break
+  return recovery.finish()
+}
+
+/**
+ * Validate exact encoded entries incrementally before passing them to the same causal reducer.
+ * @returns a bounded reader; callers must stop pulling input when `done` is true.
+ */
+export function createEncodedPriorCommandRecovery(): EncodedPriorCommandRecovery {
+  const recovery = createPriorCommandRecovery()
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  let previousSeq = -1
+  let bytes = 0
+  let count = 0
+  let afterCut = false
+  let done = false
+  let finished = false
+  return {
+    acceptEntry(entry) {
+      if (finished) invalidEntry()
+      if (done) return { done: true }
       if (!(entry instanceof Uint8Array) || entry.byteLength === 0 || entry.byteLength > MANAGED_COMMAND_LIMITS.encodedBytes) invalidEntry()
       if (afterCut) { bytes = 0; count = 0; afterCut = false }
       bytes += entry.byteLength
@@ -342,12 +380,15 @@ export function recoverEncodedPriorCommand(entries: Iterable<Uint8Array>): Prior
       if (envelope.seq <= previousSeq || (previousSeq === -1 && envelope.data.op !== 'opened')) invalidEntry()
       previousSeq = envelope.seq
       if (envelope.data.op === 'cut' && envelope.data.throughSeq !== envelope.seq - 1) invalidEntry()
-      yield envelope.data
-      // The reducer resumes this generator only after accepting the yielded record.
-      afterCut = envelope.data.op === 'cut'
-    }
+      done = recovery.accept(envelope.data).done
+      afterCut = !done && envelope.data.op === 'cut'
+      return { done }
+    },
+    finish() {
+      finished = true
+      return recovery.finish()
+    },
   }
-  return recoverPriorCommand(records())
 }
 
 type RecordBody = ManagedCommandRecord extends infer R ? R extends ManagedCommandRecord ? Omit<R, 'ref'> : never : never

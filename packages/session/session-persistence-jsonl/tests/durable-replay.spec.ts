@@ -1,0 +1,270 @@
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createLiveSession, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import * as Jsonl from '../src/index.ts'
+import { readDurableEntries } from '../src/durable-replay.ts'
+import { compressZstdFrame } from '../src/zstd.ts'
+import { JsonlSessionHandle } from '../src/storage.ts'
+import { logPath, generationLogPath } from '../src/format.ts'
+import { mkdtemp, writeFile, readFile, open, rm, appendFile, rename, stat, mkdir } from 'node:fs/promises'
+import { join, dirname } from 'node:path'
+import { tmpdir } from 'node:os'
+import { constants, zstdCompressSync } from 'node:zlib'
+
+const id = brandString<SessionId>('bounded')
+const header = { type: 'session', version: 4, id, createdAt: 1, isSeeded: false, delegationDepth: 0 }
+const event = (seq = 0) => ({ type: 'turn/start', seq, time: 1, data: { turn: seq + 1 } })
+const line = (value: unknown) => Buffer.from(JSON.stringify(value) + '\n')
+afterEach(() => vi.restoreAllMocks())
+
+async function fixture(bytes: Buffer, compressed = false) {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-durable-replay-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, compressed ? 'log.jsonl.zstd' : 'log.jsonl')
+  await writeFile(path, compressed ? await compressZstdFrame(bytes) : bytes)
+  return path
+}
+async function collect(source: AsyncIterable<Uint8Array>) {
+  const rows: Buffer[] = []
+  for await (const row of source) rows.push(Buffer.from(row))
+  return rows
+}
+async function prototype(path: string) {
+  const handle = await open(path, 'r')
+  const proto = Object.getPrototypeOf(handle) as typeof handle
+  await handle.close()
+  return proto
+}
+function barrier() {
+  let release!: () => void
+  const promise = new Promise<void>(resolve => { release = resolve })
+  return { promise, release }
+}
+
+describe('bounded durable replay', () => {
+  for (const compressed of [false, true]) {
+    it(`returns exact original rows from an actual ${compressed ? 'zstd' : 'none'} file`, async () => {
+      const first = Buffer.from('{"type":"turn/start", "seq":0,"time":1,"data":{"turn":1}}\n')
+      const path = await fixture(Buffer.concat([line(header), first, line(event(1))]), compressed)
+      expect(await collect(readDurableEntries(path, id, 0))).toEqual([first])
+    })
+    it(`refuses truncated ${compressed ? 'zstd' : 'none'} storage`, async () => {
+      const path = await fixture(Buffer.concat([line(header), line(event())]), compressed)
+      const bytes = await readFile(path)
+      await writeFile(path, bytes.subarray(0, -1))
+      await expect(collect(readDurableEntries(path, id, 0))).rejects.toThrow()
+    })
+    it(`joins resources on consumer return for ${compressed ? 'zstd' : 'none'}`, async () => {
+      const path = await fixture(Buffer.concat([line(header), line(event()), line(event(1))]), compressed)
+      const proto = await prototype(path)
+      const originalRead = proto.read
+      let owned: typeof proto | undefined
+      vi.spyOn(proto, 'read').mockImplementation(function (this: typeof proto, ...args: Parameters<typeof originalRead>) {
+        owned = this
+        return originalRead.apply(this, args)
+      })
+      const rows = readDurableEntries(path, id, 1)
+      expect((await rows.next()).done).toBe(false)
+      await rows.return(undefined)
+      expect(owned?.fd).toBe(-1)
+    })
+  }
+
+  it('charges all ordinary and inherited plaintext before JSON parsing, including compressed bombs', async () => {
+    const huge = Buffer.from('x'.repeat(4 * 1024 * 1024 + 1))
+    for (const compressed of [false, true]) {
+      const path = await fixture(Buffer.concat([line(header), huge]), false)
+      if (compressed) {
+        const compressedPath = path + '.zstd'
+        await writeFile(compressedPath, zstdCompressSync(Buffer.concat([line({ ...header, isSeeded: true }), huge]), {
+          params: { [constants.ZSTD_c_contentSizeFlag]: 0, [constants.ZSTD_c_checksumFlag]: 1 },
+        }))
+        await expect(collect(readDurableEntries(compressedPath, id, 0))).rejects.toThrow('all-row plaintext byte limit')
+      } else await expect(collect(readDurableEntries(path, id, 0))).rejects.toThrow('all-row plaintext byte limit')
+    }
+  })
+
+  it('refuses an oversized declared compressed frame before output allocation', async () => {
+    const path = await fixture(Buffer.alloc(0), true)
+    const oversizedFrame = Buffer.alloc(12)
+    oversizedFrame.writeUInt32LE(0xFD2FB528, 0)
+    oversizedFrame[4] = 0xa0
+    oversizedFrame.writeUInt32LE(4 * 1024 * 1024 + 1, 5)
+    oversizedFrame[9] = 1
+    await writeFile(path, oversizedFrame)
+    await expect(collect(readDurableEntries(path, id, 0))).rejects.toThrow('declared frame content')
+  })
+
+  it('refuses an excessive decompressor window and too many empty frames', async () => {
+    const path = await fixture(Buffer.alloc(0), true)
+    await writeFile(path, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 0xf8, 1, 0, 0]))
+    await expect(collect(readDurableEntries(path, id, 0))).rejects.toThrow()
+    const empty = await compressZstdFrame(Buffer.alloc(0))
+    await writeFile(path, Buffer.concat(Array.from({ length: 65537 }, () => empty)))
+    await expect(collect(readDurableEntries(path, id, 0))).rejects.toThrow('compressed frame limit')
+  })
+
+  it('charges a large ordinary row rather than only managed rows', async () => {
+    const path = await fixture(Buffer.concat([line(header), line({ ...event(), type: 'optional/large', ignorable: true, data: 'a'.repeat(4 * 1024 * 1024) })]), true)
+    await expect(collect(readDurableEntries(path, id, 0))).rejects.toThrow('all-row plaintext byte limit')
+  })
+
+  it('enforces header, row and physical limits', async () => {
+    const largeHeader = await fixture(Buffer.from(' '.repeat(65537)))
+    await expect(collect(readDurableEntries(largeHeader, id, 0))).rejects.toThrow('header byte limit')
+    const rows = await fixture(Buffer.concat([line(header), ...Array.from({ length: 8192 }, (_, seq) => line(event(seq)))]))
+    await expect(collect(readDurableEntries(rows, id, 8191))).rejects.toThrow('row limit')
+    const oversized = await fixture(Buffer.alloc(0))
+    const handle = await open(oversized, 'r+')
+    await handle.truncate(64 * 1024 * 1024 + 1)
+    await handle.close()
+    await expect(collect(readDurableEntries(oversized, id, 0))).rejects.toThrow('physical byte limit')
+  })
+
+  it('refuses malformed UTF-8, unknown required events, historical headers and missing cuts', async () => {
+    const cases = [
+      Buffer.concat([line(header), Buffer.from([0xff, 10])]),
+      Buffer.concat([line(header), line({ ...event(), type: 'managed-command/record' })]),
+      Buffer.concat([line({ ...header, version: 3 }), line(event())]),
+      Buffer.concat([line(header), line(event(1))]),
+    ]
+    for (const bytes of cases) {
+      const path = await fixture(bytes)
+      await expect(collect(readDurableEntries(path, id, 0))).rejects.toThrow()
+    }
+    const path = await fixture(Buffer.concat([line(header), line(event())]))
+    await expect(collect(readDurableEntries(path, id, 1))).rejects.toThrow('incomplete acknowledged cut')
+  })
+
+  it('checks checksums even when all requested row bytes were emitted', async () => {
+    const path = await fixture(Buffer.concat([line(header), line(event())]), true)
+    const bytes = await readFile(path)
+    bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 1
+    await writeFile(path, bytes)
+    await expect(collect(readDurableEntries(path, id, 0))).rejects.toThrow()
+  })
+
+  it('accepts UTF-8 and LF boundaries split into one-byte actual reads', async () => {
+    const row = line({ ...event(), type: 'unknown/optional', ignorable: true, data: '中' })
+    const path = await fixture(Buffer.concat([line(header), row]))
+    const proto = await prototype(path), original = proto.read
+    vi.spyOn(proto, 'read').mockImplementation(function (this: typeof proto, ...args: Parameters<typeof original>) {
+      return original.call(this, { ...args[0], length: 1 })
+    })
+    expect(await collect(readDurableEntries(path, id, 0))).toEqual([row])
+  })
+
+  it('refuses append, replacement and same-length rewrite during a scan', async () => {
+    for (const change of ['append', 'replace', 'rewrite'] as const) {
+      const bytes = Buffer.concat([line(header), line(event()), line(event(1))])
+      const path = await fixture(bytes)
+      const rows = readDurableEntries(path, id, 1)
+      await rows.next()
+      if (change === 'append') await appendFile(path, line(event(2)))
+      if (change === 'replace') { await writeFile(path + '.next', bytes); await rename(path + '.next', path) }
+      if (change === 'rewrite') {
+        const replacement = Buffer.from(bytes.toString().replace('"turn":2', '"turn":3'))
+        await writeFile(path, replacement)
+      }
+      await expect(collect(rows)).rejects.toThrow('source changed')
+    }
+  })
+
+  it('joins a held file read after abort and closes the descriptor', async () => {
+    const path = await fixture(Buffer.concat([line(header), line(event())]), true)
+    const proto = await prototype(path), original = proto.read
+    const entered = barrier(), resume = barrier()
+    let owned: typeof proto | undefined
+    vi.spyOn(proto, 'read').mockImplementation(async function (this: typeof proto, ...args: Parameters<typeof original>) {
+      owned = this
+      entered.release(); await resume.promise
+      return original.apply(this, args)
+    })
+    const control = new AbortController()
+    let settled = false
+    const pending = collect(readDurableEntries(path, id, 0, control.signal)).finally(() => { settled = true })
+    const result = expect(pending).rejects.toThrow()
+    await entered.promise
+    control.abort()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(settled).toBe(false)
+    resume.release()
+    await result
+    expect(owned?.fd).toBe(-1)
+  })
+
+  it.each(['closing', 'foreign-source'] as const)('refuses %s after a yielded row before returning more evidence', async change => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-owned-replay-loss-'))
+    const ctx = new Context()
+    onTestFinished(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(Jsonl, { root, compression: 'none' })
+    const session = await createLiveSession(ctx, { id })
+    const handle = await ctx.sessionPersistence.create(session.header)
+    if (!(handle instanceof JsonlSessionHandle)) throw new Error('missing owning handle')
+    session.append('turn/start', { turn: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const view = ctx.sessionPersistence.durableLog(session)!
+    await view.acknowledge()
+    const rows = view.entries!()[Symbol.asyncIterator]()
+    expect((await rows.next()).done).toBe(false)
+    if (change === 'closing') await handle.close()
+    else handle.bindSource(await createUnpublishedSession(ctx, { id }))
+    await expect(rows.next()).rejects.toMatchObject({ code: change === 'closing' ? 'SESSION_DURABLE_LOG_CLOSING' : 'SESSION_DURABLE_LOG_SOURCE_CONFLICT' })
+  })
+
+  it.each(['higher-generation', 'opposite-compression', 'duplicate-project'] as const)('refuses final completion after %s becomes selectable', async change => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-replay-selection-'))
+    const ctx = new Context()
+    onTestFinished(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(Jsonl, { root, compression: 'none' })
+    const session = await createLiveSession(ctx, { id })
+    await ctx.sessionPersistence.create(session.header)
+    session.append('turn/start', { turn: 1 })
+    const view = ctx.sessionPersistence.durableLog(session)!
+    await view.acknowledge()
+    const original = logPath(root, session.header.cwd, id, 'none')
+    const before = await stat(original)
+    const bytes = await readFile(original)
+    const rows = view.entries!()[Symbol.asyncIterator]()
+    expect((await rows.next()).done).toBe(false)
+    const competing = change === 'higher-generation'
+      ? generationLogPath(root, session.header.cwd, id, 5, 'none')
+      : change === 'opposite-compression'
+        ? logPath(root, session.header.cwd, id, 'zstd')
+        : logPath(root, '/other-project', id, 'none')
+    await mkdir(dirname(competing), { recursive: true })
+    await writeFile(competing, change === 'opposite-compression' ? await compressZstdFrame(bytes) : bytes)
+    expect(await stat(original)).toMatchObject({ ino: before.ino, size: before.size, mtimeMs: before.mtimeMs, ctimeMs: before.ctimeMs })
+    await expect(rows.next()).rejects.toThrow(change === 'higher-generation' ? 'log format v5' : change === 'duplicate-project' ? 'duplicate JSONL session id' : 'compression')
+  })
+
+  it.each(['none', 'zstd'] as const)('requires prior owning ACK and never flushes on %s scan', async compression => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-owned-replay-'))
+    const ctx = new Context()
+    onTestFinished(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(Jsonl, { root, compression })
+    const session = await createLiveSession(ctx, { id })
+    await ctx.sessionPersistence.create(session.header)
+    session.append('turn/start', { turn: 1 })
+    const view = ctx.sessionPersistence.durableLog(session)!
+    await expect(collect(view.entries!())).rejects.toThrow('unbroken live range')
+    await view.acknowledge()
+    expect(await collect(view.entries!())).toHaveLength(1)
+    const path = logPath(root, session.header.cwd, id, compression)
+    const before = await stat(path)
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    expect(await collect(view.entries!())).toHaveLength(1)
+    expect((await stat(path)).size).toBe(before.size)
+    await view.acknowledge()
+    expect(await collect(view.entries!())).toHaveLength(2)
+  })
+})

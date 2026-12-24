@@ -55,6 +55,8 @@ export interface JsonlHandleStorage {
   truncateTornTail(header: SessionHeader, truncateTo: number): Promise<void>
   /** Resolve the current-generation artifact path, or `undefined` when absent. */
   resolveCurrentLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined>
+  /** Read a bounded unchanged current artifact through a previously acknowledged sequence. */
+  durableEntries(id: SessionId, through: number, signal?: AbortSignal): AsyncIterable<Uint8Array>
   /** Read and validate the stored log at `path`, including its established event aliasing state. */
   readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<SessionHandleReadResult>
   /** Whether the id is still a created-but-unmaterialized session here. */
@@ -98,6 +100,7 @@ export class JsonlSessionHandle implements SessionHandle {
   private chain: Promise<unknown> = Promise.resolve()
   private closing: Promise<void> | undefined
   private observedLength = 0
+  private acknowledged: { readonly range: LiveRange; readonly through: SessionSeq } | undefined
   /** Routed live events awaiting their batching deadline (persistence-owned copies). */
   private buffered: SessionEvent[] = []
   private batchTimer: ReturnType<typeof setTimeout> | undefined
@@ -310,6 +313,7 @@ export class JsonlSessionHandle implements SessionHandle {
         return Buffer.from(`${eventLine(event)}\n`)
       },
       acknowledge: () => this.acknowledge(session),
+      entries: (options) => this.entries(session, options?.signal),
     }
   }
 
@@ -333,7 +337,23 @@ export class JsonlSessionHandle implements SessionHandle {
     })
     this.assertServes(session)
     if (this.live !== live || this.state.cursor <= through.seq) throw this.routeGap()
+    this.acknowledged = { range: live, through: through.seq }
     return { liveFromSeq: fromSeq, through }
+  }
+
+  /** Read without creating a new durability acknowledgement or repairing a tail. */
+  private async *entries(session: Session, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+    this.assertServes(session)
+    const ack = this.acknowledged
+    if (ack === undefined || this.live !== ack.range) throw this.routeGap()
+    for await (const row of this.storage.durableEntries(this.id, ack.through, signal)) {
+      this.assertServes(session)
+      if (this.live !== ack.range) throw this.routeGap()
+      signal?.throwIfAborted()
+      yield row
+    }
+    this.assertServes(session)
+    if (this.live !== ack.range) throw this.routeGap()
   }
 
   /** Refuse a durability operation once this writer closes or stops serving only `session`. */

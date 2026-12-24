@@ -72,7 +72,7 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 
 ### 所属写入器的确认
 
-`durableLog(session)` 可选地返回绑定到确切实时 Session 对象及其现有写入器的编码和持久化操作。不支持的后端、缺失的写入器和外来的 Session 对象返回 `undefined`；常规 `flush()` 保持不变。`encodedEntry(event)` 返回写入器的精确逻辑 JSONL 行，包含 LF。`acknowledge()` 捕获调用时最后一个已提交事件，等待所属写入器，然后返回同一个事件对象及其连续实时路由范围起点 `liveFromSeq`。之后的事件需要再次确认。写入器关闭、来源冲突、路由中断或写入失败均拒绝返回凭据。此 API 不重放日志，也不写入第二份副本。
+`durableLog(session)` 可选地返回绑定到确切实时 Session 对象及其现有写入器的编码和持久化操作。不支持的后端、缺失的写入器和外来的 Session 对象返回 `undefined`；常规 `flush()` 保持不变。`encodedEntry(event)` 返回写入器的精确逻辑 JSONL 行，包含 LF。`acknowledge()` 捕获调用时最后一个已提交事件，等待所属写入器，然后返回同一个事件对象及其连续实时路由范围起点 `liveFromSeq`。之后的事件需要再次确认。写入器关闭、来源冲突、路由中断或写入失败均拒绝返回凭据。它不会写入第二份副本。可选的 `entries({ signal })` 读取截至最后一次成功确认的原始当前格式行，不刷新、不修复，也不推进工作。耗尽迭代器才验证整个有界扫描；提前返回会关闭其资源，已产出的前缀本身不确认完成。不支持的提供方省略迭代器。参见 [JSONL 扫描限制](../session-persistence-jsonl/README.zh.md#bounded-original-row-scans)。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
