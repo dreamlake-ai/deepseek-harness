@@ -11095,6 +11095,9 @@ importers:
       '@deepseek-ai/dsh-tool-registry-native':
         specifier: workspace:*
         version: link:../tool-registry-native
+      '@deepseek-ai/dsh-tool-subagent':
+        specifier: workspace:*
+        version: link:../../subagent/tool-subagent
       '@deepseek-ai/dsh-tools':
         specifier: workspace:*
         version: link:../tools

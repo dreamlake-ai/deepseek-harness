@@ -92,6 +92,53 @@ function command(f: Awaited<ReturnType<typeof ready>>) {
 }
 
 describe('required root owning journal', () => {
+  it('ACKs a captured admission prefix despite a later ordinary append, while final flush stays strict', async () => {
+    const originalFixture = await fixture()
+    vi.spyOn(originalFixture.ctx.sessionPersistence, 'durableLog').mockReturnValue(originalFixture.view)
+    const readyJournal = await createSessionCommandJournal(originalFixture.session, originalFixture.ctx.sessionPersistence)
+    if (readyJournal.status !== 'ready') throw new Error('no journal')
+    const f = { ...originalFixture, ...readyJournal }
+    append(f.journal, opened())
+    const original = f.view.acknowledge.bind(f.view)
+    const entered = barrier(), release = barrier()
+    const spy = vi.spyOn(f.view, 'acknowledge').mockImplementation(async () => {
+      const ack = await original(); entered.release(); await release.promise; return ack
+    })
+    const prefix = f.acknowledgePrefix()
+    await entered.promise
+    f.session.append('turn/start', { turn: 2 })
+    release.release()
+    await expect(prefix).resolves.toBeUndefined()
+    spy.mockRestore()
+    const second = barrier(), finish = barrier()
+    vi.spyOn(f.view, 'acknowledge').mockImplementation(async () => {
+      const ack = await original(); second.release(); await finish.promise; return ack
+    })
+    const stable = f.journal.flush()
+    await second.promise
+    f.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    finish.release()
+    expect(await stable).toBe(false)
+  })
+
+  it('rechecks the owner after a held admission ACK', async () => {
+    const f = await fixture(), entered = barrier(), release = barrier()
+    let current = true
+    vi.spyOn(f.ctx.sessionPersistence, 'durableLog').mockReturnValue(f.view)
+    const recovered = await createSessionCommandJournal(f.session, f.ctx.sessionPersistence, {
+      owner: { assertCurrent() { if (!current) throw new Error('fixture owner revoked') } },
+    })
+    if (recovered.status !== 'ready') throw new Error('no journal')
+    append(recovered.journal, opened())
+    const original = f.view.acknowledge.bind(f.view)
+    vi.spyOn(f.view, 'acknowledge').mockImplementation(async () => {
+      const ack = await original(); entered.release(); await release.promise; return ack
+    })
+    const pending = recovered.acknowledgePrefix()
+    const refused = expect(pending).rejects.toThrow('fixture owner revoked')
+    await entered.promise; current = false; release.release(); await refused
+  })
+
   it.each(['none', 'zstd'] as const)('restores actual %s data, fsyncs a tracked root cut and recovers it after reopen', async (compression) => {
     const f = await ready(compression)
     expect(f.prior).toEqual({ state: 'none' })

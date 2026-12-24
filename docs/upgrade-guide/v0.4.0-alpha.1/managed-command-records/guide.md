@@ -11,7 +11,7 @@ English | [中文](guide.zh.md)
 
 The optional `@deepseek-ai/dsh-managed-command` library writes required `managed-command/record` events. Older readers reject Sessions containing these events instead of ignoring their effect-accounting state. Ordinary Sessions without managed records remain readable. No shipped runtime profile enables this library automatically.
 
-Managed journal recovery also requires normal Session restoration and the exact owning persistence writer. A stable recovered prefix is not permission to repeat an earlier command. An unresolved or abandoned command does not become complete when its process exits or its owner disconnects.
+Recovery requires normal Session restoration and the owning writer. A recovered prefix never authorizes replay; process exit or owner disconnection cannot complete unresolved work.
 
 Use `SessionStore.prepareAppend(session, type, data)` and `LlmRuntime.createDispatchAdmission(signal)` on their owning classes. Consumed or stale events report `SESSION_PREPARED_APPEND_CONFLICT`; sealed recovery reports `MANAGED_COMMAND_RECOVERY_FINISHED`. Writer refusals retain `SESSION_DURABLE_LOG_*`, `SessionDurableLogError` and their cause through `HarnessError`. A controller without its owner reports `TOOL_CONTEXT_UNAVAILABLE` without publishing.
 
@@ -25,8 +25,10 @@ Use `SessionStore.prepareAppend(session, type, data)` and `LlmRuntime.createDisp
 5. Custom job registries used by Bash, PowerShell or background terminal sends must implement `startAdmitted(spec, signal)`. The base provider refuses unsupported admission instead of calling synchronous `start`. Keep process creation, connection and terminal input inside the admitted starter. A foreground shell call falls back only for a live caller and `JobError` carrying `ordinaryNoEffect: true` with `JOB_LIMIT_REACHED` or `JOB_CONTROLLER_UNAVAILABLE`; unclassified refusal and unknown startup never permit a resend.
 6. Registries serving attached shell calls must support `trackCollection(id, exactAgent, toolCall)`. The tool registers collection before removal without awaiting its own future result; the registry and admission owner join the committed result and durable acknowledgement. Preserve an already-published notice and never count promoted partial output as collection.
 
-Managed goals require a joining driver and attributed synchronous mutations; deferred inputs require delivery admission. Ordinary goals remain unchanged. Child producers, controller ingress and installed qualification remain separate; descendant containment is not guaranteed.
+Managed goals require joined drivers, attributed mutations and admitted deferred inputs. Ordinary goals are unchanged. Child participation does not guarantee descendant containment.
 
-Opt-in child admission requires exact tool-call attribution and joined local-writer/parent-return receipts. Join participant hooks and retain uncertainty; ordinary delegation is unchanged. See the [subagent owner](../../../../packages/subagent/subagent/README.md).
+Child admission requires exact tool attribution, joined writer/return receipts and uncertainty retention. Ordinary delegation is unchanged; see the [subagent owner](../../../../packages/subagent/subagent/README.md).
 
-Explicit direct-child participation additionally requires `managed-command/participant` version 1. Update every reader before storing it; older known-type sets refuse it. Supply exact normally restored children to recovery and capture the manager-owned `completionOf(binding)` promise during binding. Returned proof without actual manager completion settlement remains unresolved. The foreground service still defaults to root-only accounting; this library addition enables no runtime profile.
+Direct children require `managed-command/participant` version 1; upgrade every reader first. Supply normally restored children and capture the manager-owned `completionOf(binding)` during binding. Return without actual completion remains unresolved. Foreground accounting defaults to root-only.
+
+Attach `children: { runtime, participants }` using the current service and restored writers, never IDs alone. Child model/tools share the root command; child jobs/goals refuse. Runtime context needs final exact-message admission, not `source.kind` authorization. [Direct child attachment](../../../../packages/core/managed-command/README.md#direct-child-agents) specifies acknowledgements, joins and stop behavior. Installed qualification remains separate.

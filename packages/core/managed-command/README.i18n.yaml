@@ -24,11 +24,14 @@
   en: 9a0c24d3032e5a80
   zh: 39b5cc79c80b4467
 /deepseek-ai-dsh-managed-command/create-the-root-journal:
-  en: 593a7e50d18addf3
-  zh: da0340535d221c3b
+  en: 5598cd8ae4eeeda7
+  zh: 8d5a8f423ad77abf
 /deepseek-ai-dsh-managed-command/attach-a-foreground-agent:
-  en: 85c9027524cecd7d
-  zh: 91f2b2b4a59425e6
+  en: 8d326bba9cb4d7b2
+  zh: 00b5d49fa0ea8e00
+/deepseek-ai-dsh-managed-command/attach-a-foreground-agent/direct-child-agents:
+  en: 3329a2523e0f5ecc
+  zh: 3a199be847a1818c
 /deepseek-ai-dsh-managed-command/attach-a-foreground-agent/root-jobs-and-completion-inputs:
   en: fd15cc4c4769d899
   zh: 2f732e7919e26129
@@ -39,8 +42,8 @@
   en: 419208994970d3b2
   zh: e886854a14786c08
 /deepseek-ai-dsh-managed-command/known-limitations-and-deferred-work:
-  en: d89a290ad02ed974
-  zh: edb439b173c13216
+  en: 52d41164a73d3aa4
+  zh: a662318c042088ac
 /deepseek-ai-dsh-managed-command/known-limitations-and-deferred-work/dev-note:
   en: b836f01bd0bceb4a
   zh: 967257a948997873

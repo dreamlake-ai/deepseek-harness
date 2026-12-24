@@ -47,7 +47,11 @@ async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: stri
     { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } }])
   await initial.close()
   const owner = await ctx.agents.resume({ resumeSessionId: id, agentOptions: { provider: 'mock', model: 'mock' } })
-  const root = owner.agent, recovered = await createSessionCommandJournal(root.session, ctx.sessionPersistence,
+  const root = owner.agent
+  const rootWriter = ctx.sessionPersistence.durableLog(root.session)!
+  const durableLog = ctx.sessionPersistence.durableLog.bind(ctx.sessionPersistence)
+  const rootWriterSpy = vi.spyOn(ctx.sessionPersistence, 'durableLog').mockImplementation(session => session === root.session ? rootWriter : durableLog(session))
+  const recovered = await createSessionCommandJournal(root.session, ctx.sessionPersistence,
     { participants: { resolve: async () => undefined } })
   if (recovered.status !== 'ready' || recovered.createChildAdmission === undefined) throw new Error('fixture journal unavailable')
   const permits: string[] = []
@@ -115,6 +119,7 @@ async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: stri
     await ctx.fiber.dispose(); await rm(directory, { recursive: true, force: true })
   })
   async function restore(sessionId: SessionId): Promise<Session> {
+    rootWriterSpy.mockRestore()
     const data = await ctx.sessionData.open(sessionId, { mode: 'write' })
     const session = ctx.sessions.prepare(data, { mode: 'restore' }); await data.flush()
     const detach = ctx.sessions.enter(session); ctx.sessions.announce(session)
@@ -129,7 +134,7 @@ async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: stri
     expect(command.settle(command.promptOperationId, 'done')).toBe(true)
     return command.result
   }
-  return { ctx, root, owner, directory, adapter, command, ledger, message, run, restore, registration, admission,
+  return { ctx, root, rootWriter, owner, directory, adapter, command, ledger, message, run, restore, registration, admission,
     toolEntered, toolDone, hooks, permits, journal: recovered.journal, deny: () => { allowed = false },
     get request() { return request! }, get binding() { return binding! },
     get participant() { return participant! }, get activation() { return activation! } }
@@ -157,7 +162,7 @@ it.each(['none', 'zstd'] as const)('persists real child return then normally res
 
 it.each(['joined', 'final-owner-loss'] as const)('returned proof waits for actual H1 completion: %s', async (mode) => {
   const f = await fixture(), entered = barrier(), release = barrier()
-  onTestFinished(() => release.resolve())
+  onTestFinished(() =>{  release.resolve() })
   f.hooks.afterComplete = async () => { entered.resolve(); await release.promise }
   const running = f.run(); void running.catch(() => undefined)
   await entered.promise
@@ -233,12 +238,12 @@ it('a foreign subagent service cannot supply the retained completion', async () 
 
 it.each(['release', 'refuse'] as const)('root reservation ACK %s precedes child permit and input', async (mode) => {
   const f = await fixture(), entered = barrier(), release = barrier()
-  onTestFinished(() => release.resolve())
-  const flush = f.journal.flush.bind(f.journal)
+  onTestFinished(() =>{  release.resolve() })
+  const acknowledge = f.rootWriter.acknowledge.bind(f.rootWriter)
   let held = false
-  vi.spyOn(f.journal, 'flush').mockImplementation(async () => {
-    if (!held) { held = true; entered.resolve(); await release.promise; if (mode === 'refuse') return false }
-    return flush()
+  vi.spyOn(f.rootWriter, 'acknowledge').mockImplementation(async () => {
+    if (!held) { held = true; entered.resolve(); await release.promise; if (mode === 'refuse') throw new Error('generated ACK refusal') }
+    return acknowledge()
   })
   const running = f.run(); void running.catch(() => undefined)
   await entered.promise
@@ -251,7 +256,7 @@ it.each(['release', 'refuse'] as const)('root reservation ACK %s precedes child 
 
 it.each(['release', 'reject'] as const)('child owning final ACK %s retains its activation', async (mode) => {
   const f = await fixture(), entered = barrier(), release = barrier()
-  onTestFinished(() => release.resolve())
+  onTestFinished(() =>{  release.resolve() })
   f.hooks.afterBind = async (binding) => {
     const acknowledge = binding.writer.acknowledge.bind(binding.writer)
     let held = false
@@ -272,7 +277,7 @@ it.each(['release', 'reject'] as const)('child owning final ACK %s retains its a
 
 it('stop cannot certify a returned child before the manager final completion', async () => {
   const f = await fixture(), entered = barrier(), release = barrier()
-  onTestFinished(() => release.resolve())
+  onTestFinished(() =>{  release.resolve() })
   f.hooks.afterComplete = async () => { entered.resolve(); await release.promise }
   const running = f.run(); await entered.promise
   expect(f.command.stop(parseStopCommandRequest({ ref: f.command.ref, stopId: 'stop', cause: 'user-cancel' }))).toBe('stopping')

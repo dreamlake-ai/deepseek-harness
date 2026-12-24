@@ -48,8 +48,10 @@ type Ended = Extract<ManagedCommandParticipant, { phase: 'child-ended' }>
  */
 export async function createSessionCommandJournal(
   session: Session, persistence: SessionPersistence,
-  options?: { readonly signal?: AbortSignal; readonly participants?: ChildParticipantResolver },
+  options?: { readonly signal?: AbortSignal; readonly participants?: ChildParticipantResolver; readonly owner?: { assertCurrent(): void } },
 ): Promise<SessionCommandJournalRecovery> {
+  const owner = options?.owner
+  owner?.assertCurrent()
   const signal = options?.signal
   signal?.throwIfAborted()
   const selected = persistence.durableLog(session)
@@ -160,6 +162,16 @@ export async function createSessionCommandJournal(
     if ('phase' in record) live.set(record.operationId, parseManagedCommandParticipant(record))
     return last.seq
   }
+  async function acknowledgePrefix(): Promise<void> {
+    signal?.throwIfAborted(); owner?.assertCurrent()
+    if (pending !== undefined || last === undefined) throw new ManagedCommandJournalError()
+    const event = last
+    view.encodedEntry(event)
+    const ack = await view.acknowledge()
+    signal?.throwIfAborted(); owner?.assertCurrent()
+    view.encodedEntry(event); view.encodedEntry(ack.through)
+    if (ack.liveFromSeq > event.seq || ack.through.seq < event.seq) throw new ManagedCommandJournalError()
+  }
   const journal: CommandJournal = {
     ...(options?.participants === undefined ? {} : { participants: { encodedBytes: prepare, append } }),
     encodedBytes: prepare, append,
@@ -169,17 +181,18 @@ export async function createSessionCommandJournal(
       return SessionSeq(session.seq - 1)
     },
     async flush() {
+      owner?.assertCurrent()
       signal?.throwIfAborted()
       if (pending !== undefined) throw new ManagedCommandJournalError()
       for (const check of finalChecks) check()
       const end = session.seq, exact = last?.seq === end - 1 ? last : undefined
       const ack = await view.acknowledge()
-      signal?.throwIfAborted(); view.encodedEntry(ack.through)
+      signal?.throwIfAborted(); owner?.assertCurrent(); view.encodedEntry(ack.through)
       for (const check of finalChecks) check()
       return session.seq === end && ack.through.seq === end - 1 && (exact === undefined || ack.through === exact)
     },
   }
-  const createChildAdmission: ChildAdmissionFactory = (command, root, subagents, authorize) => {
+  const createChildAdmission: ChildAdmissionFactory = (command, root, subagents, authorize, hooks) => {
     if (!command.ownsJournal(journal) || root.session !== session || root.id !== session.id) throw new ManagedCommandJournalError()
     const requests = new Map<SubagentAdmissionRequest, { operationId: OperationId; cause: Extract<import('./types.ts').OperationCause, { kind: 'tool' }>; binding?: SubagentChildBinding }>()
     function current(request: SubagentAdmissionRequest, newEffect = true): void {
@@ -199,7 +212,7 @@ export async function createSessionCommandJournal(
       try { if (!command.recordParticipant(value)) throw new ManagedCommandJournalError() }
       finally { expectedParticipant = undefined }
     }
-    async function flush(): Promise<void> { if (!await journal.flush()) throw new ManagedCommandJournalError() }
+    async function flush(): Promise<void> { await acknowledgePrefix() }
     return {
       assertCurrent(request) { current(request, false) },
       async prepare(request) {
@@ -275,6 +288,9 @@ export async function createSessionCommandJournal(
                   record({ ...identity, phase: 'bound', startSeq })
                   await flush(); current(request); assertBinding()
                   if (binding.session.seq !== Number(startSeq)) throw new ManagedCommandJournalError()
+                  await hooks?.bound(binding, operationId)
+                  current(request); assertBinding()
+                  if (binding.session.seq !== Number(startSeq)) throw new ManagedCommandJournalError()
                 } catch (error) { unknown(); throw error }
               },
               async prepareReturn(r, _result, message) {
@@ -283,6 +299,8 @@ export async function createSessionCommandJournal(
                   if (r !== request || ticket !== undefined) throw new ManagedCommandJournalError()
                   const binding = assertBinding(), state = live.get(operationId)
                   if (state?.phase !== 'bound') throw new ManagedCommandJournalError()
+                  await hooks?.beforeReturn(binding, operationId, message)
+                  current(request, false); assertBinding()
                   const sequence = binding.session.seq, ack = await binding.writer.acknowledge()
                   current(request, false); assertBinding()
                   if (binding.session.seq !== sequence || ack.through.seq !== sequence - 1
@@ -350,7 +368,7 @@ export async function createSessionCommandJournal(
       },
     }
   }
-  return { status: 'ready', prior, journal, ...(options?.participants === undefined ? {} : { createChildAdmission }) }
+  return { status: 'ready', prior, journal, acknowledgePrefix, ...(options?.participants === undefined ? {} : { createChildAdmission }) }
 }
 
 /** Compare one scanned row to the exact normally restored immutable event. */

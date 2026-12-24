@@ -6,7 +6,9 @@ import { type SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import { RuntimeContextProjection } from '../src/runtime-context.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import { MockAdapter, textResponse } from './mock-adapter.ts'
+import { createLiveSession, MemorySessionDataService, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -170,5 +172,79 @@ describe('RuntimeContextProjection', () => {
     expect(message.source).toEqual({ kind: SOURCE, form: 'snapshot', sections: contributions })
     session.append('user/message', message, { surfaceOp: 'append' })
     expect(projection.project(contributions)).toBeUndefined()
+  })
+})
+
+
+/** Exercise the final projection through the ordinary loop, not a synthetic event. */
+async function admissionFixture() {
+  const ctx = new Context(), adapter = new MockAdapter([textResponse('generated')])
+  onTestFinished(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await ctx.plugin(AgentLoop, {})
+  ctx.llm.registerAdapter(['mock'], adapter)
+  const agent = await ctx.agentLoop.create(brandString<SessionId>('context-admission'), { provider: 'mock', model: 'mock' })
+  const start = () => { agent.followup(createUserMessage({ content: [{ type: 'text', text: 'generated' }], source: { kind: 'user' } })); return agent.whenIdle() }
+  const contexts = () => agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.source.kind === SOURCE)
+  return { ctx, agent, adapter, start, contexts }
+}
+
+describe('final runtime context admission', () => {
+  it.each([false, true])('retains the ordinary exact append (listener: %s)', async (listener) => {
+    const f = await admissionFixture()
+    let offered: string | undefined, checks = 0
+    if (listener) f.ctx.on('agent/runtime-context-admission', async ({ agent, message, install }, next) => {
+      expect(agent).toBe(f.agent)
+      offered = message.id
+      install(() => { checks++; expect(f.contexts()).toHaveLength(0) })
+      await next()
+    })
+    await f.start()
+    expect(f.contexts()).toHaveLength(1)
+    expect(f.adapter.requests).toHaveLength(1)
+    if (listener) { expect(f.contexts()[0]!.data).toMatchObject({ id: offered }); expect(checks).toBe(1) }
+  })
+
+  it.each(['refuse', 'abort', 'authority'] as const)('refuses before append/model on %s', async (mode) => {
+    const f = await admissionFixture()
+    const entered = Promise.withResolvers<undefined>(), release = Promise.withResolvers<undefined>()
+    onTestFinished(() =>{  release.resolve(undefined) })
+    let current = true
+    f.ctx.on('agent/runtime-context-admission', async ({ install }, next) => {
+      install(() => { if (!current) throw new Error('generated owner lost') })
+      await next()
+      entered.resolve(undefined); await release.promise
+      if (mode === 'refuse') throw new Error('generated refusal')
+    })
+    const pending = f.start()
+    await entered.promise
+    if (mode === 'abort') f.agent.cancel({ kind: 'user' })
+    if (mode === 'authority') current = false
+    release.resolve(undefined); await pending
+    expect(f.contexts()).toHaveLength(0)
+    expect(f.adapter.requests).toHaveLength(0)
+  })
+
+  it.each([false, true])('refuses an async authority check without a detached rejection (reject: %s)', async (reject) => {
+    const f = await admissionFixture()
+    f.ctx.on('agent/runtime-context-admission', async ({ install }, next) => {
+      // oxlint-disable-next-line typescript/no-misused-promises -- deliberate invalid async authority verifies runtime refusal.
+      install(async () => { if (reject) throw new Error('generated async authority failure') })
+      await next()
+    })
+    await f.start()
+    expect(f.contexts()).toHaveLength(0)
+    expect(f.adapter.requests).toHaveLength(0)
+  })
+
+  it('a listener retaining next cannot append after the admission closed', async () => {
+    const f = await admissionFixture()
+    let retained: (() => Promise<void>) | undefined
+    f.ctx.on('agent/runtime-context-admission', async (_payload, next) => { retained = next })
+    await f.start()
+    expect(retained).toBeDefined()
+    expect(() => retained!()).toThrow('active step')
+    expect(f.contexts()).toHaveLength(0)
+    expect(f.adapter.requests).toHaveLength(0)
   })
 })

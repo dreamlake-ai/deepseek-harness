@@ -5,6 +5,8 @@
  * goals and child producers require their own admission integration.
  * @module
  */
+import { createAgentScope, type AgentScope, type Fact, type Input, type Call, type Turn } from './agent-scope.ts'
+import type { SubagentAdmission, SubagentAdmissionRegistration, SubagentAdmissionRequest, SubagentChildBinding, SubagentCompletionReceipt } from '@deepseek-ai/dsh-subagent'
 import { symbols, type Context } from '@deepseek-ai/cordis'
 import type { GoalAdmission, GoalAdmissionRegistration, GoalMutationRequest, GoalMutationReceipt, GoalDeliveryRequest, GoalDeliveryReceipt } from '@deepseek-ai/dsh-goal'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -13,7 +15,7 @@ import { freezeMessage } from '@deepseek-ai/dsh-llm'
 import type { DispatchGuard } from '@deepseek-ai/dsh-llm'
 import type { CompletionReceipt, CompletionTicket, JobCompletionRequest, JobAdmissionRequest, JobAdmission, JobExecution, JobOutcome } from '@deepseek-ai/dsh-jobs'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
-import type { SessionEvent, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, UserMessage } from '@deepseek-ai/dsh-session'
 import '@deepseek-ai/dsh-tools'
 import { ManagedCommandRoot, parseOpenCommandRequest, parseStopCommandRequest } from './index.ts'
 import type { ManagedCommand } from './index.ts'
@@ -23,38 +25,6 @@ import type { ManagedAgentHandle, ManagedAgentOptions, CommandResult, PermitEffe
 // Ownership lives on the exact Agent, not in a process-global registry/cache.
 const attachment = Symbol('managed root attachment')
 type OwnedAgent = Agent & { [attachment]?: object }
-type Fact =
-  | { kind: 'start'; seq: SessionSeq; turn: number }
-  | { kind: 'claim'; turn: number; messageId: MessageId }
-  | { kind: 'tool-start'; seq: SessionSeq; turn: number; callId: string }
-  | { kind: 'reserved'; turn: number; callId: string; callSeq: SessionSeq; messageId: MessageId }
-  | { kind: 'tool-end'; turn: number; callId: string; messageId: MessageId; event: SessionEvent; failed: boolean }
-  | { kind: 'end'; seq: SessionSeq; turn: number; outcome: 'done' | 'failed' | 'stopped' }
-
-interface Input {
-  operation: OperationId
-  messageId: MessageId
-  bytes?: string
-  inserted?: SessionEvent
-  observed?: boolean
-  claimed?: number
-  committed?: SessionEvent
-  canceled?: SessionEvent
-}
-interface Call {
-  seq: SessionSeq
-  open: boolean
-  reservedId?: MessageId
-  messageId?: MessageId
-  event?: SessionEvent
-  failed?: boolean
-}
-interface Turn {
-  number: number
-  seq: SessionSeq
-  anchor?: Input
-  ended: boolean
-}
 interface OwnedGoal {
   readonly operation: OperationId
   readonly id: string
@@ -106,12 +76,16 @@ export async function attachManagedAgentRoot(
   ctx: Context, agent: Agent, options: ManagedAgentOptions,
 ): Promise<ManagedAgentHandle> {
   const session = agent.session
+  const rootAgent = agent
+  const childRuntime = options.children?.runtime
+  const childRuntimeIdentity: unknown = childRuntime && Reflect.get(childRuntime, symbols.original)
+  let childRegistration: SubagentAdmissionRegistration | undefined
   const goals = ctx.get('goals')
-  const goalsIdentity = goals && Reflect.get(goals, symbols.original)
+  const goalsIdentity: unknown = goals && Reflect.get(goals, symbols.original)
   let goalRegistration: GoalAdmissionRegistration | undefined
   let expectedGoalChange: GoalMutationRequest | undefined
   const jobs = ctx.get('jobs')
-  const jobsIdentity = jobs && Reflect.get(jobs, symbols.original)
+  const jobsIdentity: unknown = jobs && Reflect.get(jobs, symbols.original)
   const owned = agent as OwnedAgent
   const token = {}
   const lifecycle = new AbortController()
@@ -124,6 +98,16 @@ export async function attachManagedAgentRoot(
   let opening: Promise<void> | undefined
   let poison = false
   let active: {
+    agent: Agent
+    children: Map<Agent, {
+      binding: SubagentChildBinding
+      scope: AgentScope
+      completion: Promise<SubagentCompletionReceipt>
+      release: () => void
+      assertCurrent: () => void
+      input: Input | undefined
+    }>
+    childAdmission?: SubagentAdmission
     command: ManagedCommand
     deadlineAt: number
     deadlineMono: number
@@ -138,6 +122,7 @@ export async function attachManagedAgentRoot(
     turns: Map<number, Turn>
     inputs: Map<MessageId, Input>
     inputBytes: number
+    contextCount: number
     calls: Map<string, Call>
     jobs: Set<OwnedJob>
     goals: OwnedGoal[]
@@ -148,17 +133,17 @@ export async function attachManagedAgentRoot(
     completion?: Promise<CommandResult>
     cancel?: Promise<void>
   } | undefined
-  const queue: Fact[] = []
+  const queue: { fact: Fact; scope: AgentScope }[] = []
   let queueBytes = 0
   let draining = false
   const progress = new Set<() => void>()
   function changed() { for (const resolve of [...progress]) resolve(); progress.clear() }
   function nextChange() { return new Promise<void>(resolve => progress.add(resolve)) }
-  const inbox = { 'next-turn': [] as MessageId[], 'next-step': [] as MessageId[] }
-  const guards = new Set<object>()
+  const guards = new Map<object, AgentScope>()
   let notifyGuards: (() => void) | undefined
 
   function current() {
+    if (childRuntime && Reflect.get(ctx.get('subagents') ?? {}, symbols.original) !== childRuntimeIdentity) throw new ManagedAgentError()
     const currentJobs = ctx.get('jobs')
     if (disposed || options.signal?.aborted || owned[attachment] !== token
       || ctx.get('agents')?.get(agent.id) !== agent || agent.session !== session
@@ -179,6 +164,7 @@ export async function attachManagedAgentRoot(
     try { goalRegistration?.driver.close() } catch { poison = true }
     // Never append inbox/cancellation records inside Session publication.
     run.cancel = Promise.resolve().then(() => {
+      childRegistration?.close()
       for (const job of run.jobs) cancelJob(job)
       agent.cancel({ kind: 'hook', reason: 'managed command stopped' })
     })
@@ -198,11 +184,11 @@ export async function attachManagedAgentRoot(
     }
     cancelOwned(); changed()
   }
-  function capture(fact: Fact) {
-    if (!active) { fail(); return }
+  function capture(fact: Fact, scope: AgentScope | undefined = active) {
+    if (!active || !scope) { fail(); return }
     const bytes = Buffer.byteLength(JSON.stringify(fact))
     if (queue.length >= 8192 || queueBytes + bytes > 4 * 1024 * 1024) { fail(); return }
-    queue.push(Object.freeze(fact)); queueBytes += bytes; changed()
+    queue.push({ fact: Object.freeze(fact), scope }); queueBytes += bytes; changed()
   }
   function drain() {
     if (draining) throw new ManagedAgentError()
@@ -211,50 +197,62 @@ export async function attachManagedAgentRoot(
       const run = active
       if (!run) { if (queue.length) throw new ManagedAgentError(); return }
       while (queue.length) {
-        const fact = queue.shift()
-        if (!fact) throw new ManagedAgentError()
+        const entry = queue.shift()
+        if (!entry) throw new ManagedAgentError()
+        const { fact, scope } = entry
         queueBytes -= Buffer.byteLength(JSON.stringify(fact))
         if (fact.kind === 'start') {
-          if (run.turns.has(fact.turn) || (run.turn && !run.turn.ended) || run.turns.size >= 256) throw new ManagedAgentError()
-          run.turn = { number: fact.turn, seq: fact.seq, ended: false }; run.turns.set(fact.turn, run.turn)
-          run.started = true; run.ended = false; run.claimed = false
+          if (scope.turns.has(fact.turn) || (scope.turn && !scope.turn.ended) || scope.turns.size >= 256) throw new ManagedAgentError()
+          scope.turn = { number: fact.turn, seq: fact.seq, ended: false }; scope.turns.set(fact.turn, scope.turn)
+          scope.started = true; scope.ended = false; scope.claimed = false
         } else if (fact.kind === 'claim') {
-          const input = run.inputs.get(fact.messageId)
-          if (!run.turn || run.turn.number !== fact.turn || !input?.inserted || input.claimed !== undefined) throw new ManagedAgentError()
-          if (!run.turn.anchor) {
-            const admitted = run.command.startTurn({ sessionId: session.id, startSeq: run.turn.seq,
+          const input = scope.inputs.get(fact.messageId)
+          if (!scope.turn || scope.turn.number !== fact.turn || !input?.inserted || input.claimed !== undefined) {
+            throw new ManagedAgentError()
+          }
+          if (!scope.turn.anchor) {
+            const admitted = run.command.startTurn({ sessionId: scope.agent.session.id, startSeq: scope.turn.seq,
               messageId: input.messageId, operationId: input.operation })
             if (!admitted.admitted) throw new ManagedAgentError()
-            run.turn.anchor = input
+            scope.turn.anchor = input
           }
-          input.claimed = fact.turn; run.claimed = true
+          input.claimed = fact.turn; scope.claimed = true
         } else if (fact.kind === 'tool-start') {
-          if (!run.turn || run.turn.number !== fact.turn || !run.claimed || run.ended
-            || run.calls.get(fact.callId)?.open || run.callCount >= 2048) throw new ManagedAgentError()
-          run.calls.set(fact.callId, { seq: fact.seq, open: true }); run.callCount++
+          if (!scope.turn || scope.turn.number !== fact.turn || !scope.claimed || scope.ended
+            || scope.calls.get(fact.callId)?.open || run.callCount >= 2048) throw new ManagedAgentError()
+          scope.calls.set(fact.callId, { seq: fact.seq, open: true }); run.callCount++
         } else if (fact.kind === 'reserved') {
-          const call = run.calls.get(fact.callId)
-          if (!run.turn || run.turn.number !== fact.turn || !call?.open
+          const call = scope.calls.get(fact.callId)
+          if (!scope.turn || scope.turn.number !== fact.turn || !call?.open
             || call.seq !== fact.callSeq || call.reservedId) throw new ManagedAgentError()
           call.reservedId = fact.messageId
         } else if (fact.kind === 'tool-end') {
-          const call = run.calls.get(fact.callId)
-          if (!run.turn || run.turn.number !== fact.turn || !call?.open
+          const call = scope.calls.get(fact.callId)
+          if (!scope.turn || scope.turn.number !== fact.turn || !call?.open
             || call.reservedId !== fact.messageId) throw new ManagedAgentError()
           call.open = false; call.messageId = fact.messageId; call.event = fact.event; call.failed = fact.failed
         } else {
-          if (!run.turn || run.turn.number !== fact.turn || !run.claimed || run.ended
-            || !run.command.endTurn(session.id, run.turn.seq, fact.seq)) throw new ManagedAgentError()
-          run.ended = true; run.turn.ended = true; run.outcome = fact.outcome
+          if (!scope.turn || scope.turn.number !== fact.turn || !scope.claimed || scope.ended
+            || !run.command.endTurn(scope.agent.session.id, scope.turn.seq, fact.seq)) throw new ManagedAgentError()
+          scope.ended = true; scope.turn.ended = true; scope.outcome = fact.outcome
         }
       }
     } finally { draining = false }
   }
-  function admissible() {
+  function admissible(scope: AgentScope | undefined = active) {
     current()
     const run = active
-    if (poison || disposing || !run || run.abort.signal.aborted || !run.claimed || !run.turn || run.ended
+    if (poison || disposing || !run || !scope || run.abort.signal.aborted || !scope.claimed || !scope.turn || scope.ended
       || queue.length || run.command.phase !== 'open') throw new ManagedAgentError()
+    if (scope !== run) {
+      const child = run.children.get(scope.agent)
+      if (!child || child.scope !== scope || child.binding.child !== scope.agent
+        || child.binding.session !== scope.agent.session || ctx.agents.get(scope.agent.id) !== scope.agent) throw new ManagedAgentError()
+      const inserted = scope.inputs.get(child.binding.request.initialMessage.id)?.inserted
+      if (!inserted) throw new ManagedAgentError()
+      child.assertCurrent()
+      child.binding.writer.encodedEntry(inserted)
+    }
     return run
   }
 
@@ -268,49 +266,46 @@ export async function attachManagedAgentRoot(
   try {
     return await agent.runMaintenance(async (signal) => {
       signal.throwIfAborted(); current(); emptyInbox()
-      const recovered = await createSessionCommandJournal(session, ctx.sessionPersistence, { signal: lifecycle.signal })
+      const recovery = await createSessionCommandJournal(session, ctx.sessionPersistence, {
+        signal: lifecycle.signal, ...options.children ? { participants: options.children.participants } : {},
+        owner: { assertCurrent() { current(); if (poison) throw new ManagedAgentError() } } })
       signal.throwIfAborted(); current(); emptyInbox()
-      if (recovered.status !== 'ready') throw new ManagedAgentError()
+      if (recovery.status !== 'ready') throw new ManagedAgentError()
+      const recovered = recovery
       recoveredReady = true
-      const rawJournal = recovered.journal
-      const journal = {
-        ...rawJournal,
-        async flush() {
-          const acknowledged = await rawJournal.flush()
-          current()
-          if (poison) throw new ManagedAgentError()
-          return acknowledged
-        },
-      }
+      const journal = recovered.journal
       const writer = ctx.sessionPersistence.durableLog(session)
       if (!writer) throw new ManagedAgentError()
       const completionWriter = writer
       checkWriter = () => { if (lastManaged) writer.encodedEntry(lastManaged) }
       const root = new ManagedCommandRoot(session.id, { clock: options.clock, authority: options.authority, journal }, recovered.prior)
 
-      async function admit(effect: PermitEffect, install: (guard: DispatchGuard) => void, exact: () => void) {
+      async function admit(
+        effect: PermitEffect, install: (guard: DispatchGuard) => void, exact: () => void, scope: AgentScope | undefined = active,
+      ) {
         try {
           exact(); drain()
-          const run = admissible(), turn = run.turn
-          if (!await journal.flush()) throw new ManagedAgentError()
-          exact(); if (admissible() !== run || run.turn !== turn) throw new ManagedAgentError()
+          if (!scope) throw new ManagedAgentError()
+          const run = admissible(scope), turn = scope.turn
+          await recovered.acknowledgePrefix()
+          exact(); if (admissible(scope) !== run || scope.turn !== turn) throw new ManagedAgentError()
           if (!turn?.anchor) throw new ManagedAgentError()
           const permit = await run.command.requestPermit(turn.anchor.operation, effect)
-          exact(); if (!permit.granted || admissible() !== run || run.turn !== turn) throw new ManagedAgentError()
-          const guardToken = {}; guards.add(guardToken)
+          exact(); if (!permit.granted || admissible(scope) !== run || scope.turn !== turn) throw new ManagedAgentError()
+          const guardToken = {}; guards.set(guardToken, scope)
           try {
             install({
               signal: run.abort.signal,
               run<T>(start: () => T): T {
                 if (!guards.has(guardToken)) throw new ManagedAgentError()
-                exact(); if (admissible() !== run || run.turn !== turn) throw new ManagedAgentError()
+                exact(); if (admissible(scope) !== run || scope.turn !== turn) throw new ManagedAgentError()
                 const outcome = run.command.dispatch(permit.permit, start)
                 if (!outcome.dispatched) throw new ManagedAgentError()
                 return outcome.value
               },
-              dispose() { guards.delete(guardToken); notifyGuards?.() },
+              dispose() { guards.delete(guardToken); notifyGuards?.(); changed() },
             })
-          } catch (error) { guards.delete(guardToken); notifyGuards?.(); throw error }
+          } catch (error) { guards.delete(guardToken); notifyGuards?.(); changed(); throw error }
         } catch (error) { fail(); throw error }
       }
       function exactJob(request: JobCompletionRequest) {
@@ -606,92 +601,231 @@ export async function attachManagedAgentRoot(
         },
       }
       if (jobs) listeners.push(jobs.attachAdmission(agent, jobAdmission))
-      listeners.push(ctx.on('tools/result-reserved', (reservation) => {
-        if (reservation.agent !== agent || reservation.session !== session) return
-        try { capture({ kind: 'reserved', turn: reservation.turn, callId: reservation.callId,
-          callSeq: reservation.callSeq, messageId: reservation.messageId }) } catch { fail() }
-      }))
-      listeners.push(ctx.on('session/event', (subject, event) => {
-        if (subject !== session) return
-        if (event.type === 'managed-command/record') lastManaged = event
-        try {
-          if (event.type === 'goal/change' && active) {
-            if (!expectedGoalChange || JSON.stringify(event.data) !== JSON.stringify(expectedGoalChange.change)) {
+      function listenScope(agent: Agent, getScope: () => AgentScope | undefined) {
+        const session = agent.session, offs: (() => void)[] = []
+        const inbox = { 'next-turn': [] as MessageId[], 'next-step': [] as MessageId[] }
+        const contexts = new Map<MessageId, { bytes: string; message: UserMessage; consumed: boolean }>()
+        offs.push(ctx.on('agent/runtime-context-admission', async ({ agent: subject, message, turn, signal, install }, next) => {
+          if (subject !== agent) return next()
+          try {
+            signal.throwIfAborted(); drain()
+            const scope = getScope()
+            if (!scope) throw new ManagedAgentError()
+            const run = admissible(scope), currentTurn = scope.turn
+            if (!currentTurn || currentTurn.number !== turn || !currentTurn.anchor || contexts.has(message.id)
+              || scope.inputs.has(message.id)) throw new ManagedAgentError()
+            const bytes = JSON.stringify(message)
+            if (run.contextCount >= 2048 || run.inputBytes + Buffer.byteLength(bytes) > 4 * 1024 * 1024) throw new ManagedAgentError()
+            const record = { bytes, message, consumed: false }
+            contexts.set(message.id, record); run.contextCount++; run.inputBytes += Buffer.byteLength(bytes)
+            await recovered.acknowledgePrefix()
+            signal.throwIfAborted(); drain()
+            if (admissible(scope) !== run || scope.turn !== currentTurn || JSON.stringify(message) !== bytes) throw new ManagedAgentError()
+            install(() => {
+              try {
+                signal.throwIfAborted(); drain()
+                if (admissible(scope) !== run || scope.turn !== currentTurn || record.consumed
+                  || record.message !== message || JSON.stringify(message) !== bytes) throw new ManagedAgentError()
+              } catch (error) { fail(); throw error }
+            })
+            await next()
+          } catch (error) { fail(); throw error }
+        }))
+        offs.push(ctx.on('tools/result-reserved', (reservation) => {
+          if (reservation.agent !== agent || reservation.session !== session) return
+          try { capture({ kind: 'reserved', turn: reservation.turn, callId: reservation.callId,
+            callSeq: reservation.callSeq, messageId: reservation.messageId }, getScope()) } catch { fail() }
+        }))
+        offs.push(ctx.on('session/event', (subject, event) => {
+          if (subject !== session) return
+          if (agent === rootAgent && event.type === 'managed-command/record') lastManaged = event
+          try {
+            if (event.type === 'goal/change' && active) {
+              if (!expectedGoalChange || JSON.stringify(event.data) !== JSON.stringify(expectedGoalChange.change)) {
+                throw new ManagedAgentError()
+              }
+            }
+            if (event.type === 'agent/inbox/spliced') {
+              const queue = inbox[event.data.target], removed = queue.splice(event.data.start, event.data.removedCount ?? 0,
+                ...event.data.inserted.map(message => message.id))
+              const run = getScope()
+              for (const message of event.data.inserted) {
+                const input = run?.inputs.get(message.id)
+                if (!input || input.inserted || input.bytes !== JSON.stringify(message)) throw new ManagedAgentError()
+                input.inserted = event
+              }
+              if (event.data.outcome === 'canceled') for (const id of removed) {
+                const input = run?.inputs.get(id)
+                if (!input || input.claimed !== undefined) throw new ManagedAgentError()
+                input.canceled = event
+              }
+              changed()
+            } else if (event.type === 'user/message') {
+              const context = contexts.get(event.data.id)
+              if (context) {
+                if (context.consumed || context.bytes !== JSON.stringify(event.data)) throw new ManagedAgentError()
+                context.consumed = true
+              } else {
+                const input = getScope()?.inputs.get(event.data.id)
+                if (!input || input.committed || input.bytes !== JSON.stringify(event.data)) throw new ManagedAgentError()
+                input.committed = event
+              }
+              changed()
+            }
+            if (event.type === 'tool/call') capture({ kind: 'tool-start', seq: event.seq, turn: event.data.turn, callId: event.data.callId }, getScope())
+            else if (event.type === 'tool/result') capture({ kind: 'tool-end', turn: event.data.turn, callId: event.data.message.toolCallId, messageId: event.data.message.id, event, failed: event.data.message.isError === true }, getScope())
+            else if (event.type === 'turn/start') capture({ kind: 'start', seq: event.seq, turn: event.data.turn }, getScope())
+            else if (event.type === 'turn/end') {
+              let outcome: 'done' | 'stopped' | 'failed' = 'failed'
+              if (event.data.reason.kind === 'completed') outcome = 'done'
+              else if (event.data.reason.kind === 'aborted') outcome = 'stopped'
+              capture({ kind: 'end', seq: event.seq, turn: event.data.turn, outcome }, getScope())
+            }
+          } catch { fail() }
+        }))
+        offs.push(ctx.on('agent/inbox/inserted', ({ agent: subject, message }) => {
+          if (subject !== agent) return
+          try {
+            const input = getScope()?.inputs.get(message.id)
+            if (!input?.inserted || input.observed || input.bytes !== JSON.stringify(message)) { fail(); return }
+            input.observed = true
+          } catch { fail() }
+        }))
+        offs.push(ctx.on('agent/inbox/claimed', ({ agent: subject, message, turn }) => {
+          if (subject !== agent) return
+          try {
+            const input = getScope()?.inputs.get(message.id)
+            if (!input?.inserted || !input.observed || input.bytes !== JSON.stringify(message)) { fail(); return }
+            capture({ kind: 'claim', turn, messageId: message.id }, getScope())
+          } catch { fail() }
+        }))
+        offs.push(ctx.on('llm/dispatch-admission', async (_request, install) => {
+          const initiator = ctx.agents.currentInitiator()
+          if (initiator !== undefined && initiator !== agent) return
+          await admit('model', install, () => { if (ctx.agents.currentInitiator() !== agent) throw new ManagedAgentError() }, getScope())
+        }))
+        offs.push(ctx.on('tools/dispatch-admission', async (exec, install) => {
+          if (exec.agent !== undefined && exec.agent !== agent) return
+          const callId = exec.callId, rootCallId = exec.rootCallId, execution = exec
+          try { drain() } catch (error) { fail(); throw error }
+          const rootCall = getScope()?.calls.get(rootCallId)
+          await admit('tool', install, () => {
+            if (execution.agent !== agent || ctx.agents.currentInitiator() !== agent
+            || execution.callId !== callId || execution.rootCallId !== rootCallId
+            || !rootCall?.open || !rootCall.reservedId || getScope()?.calls.get(rootCallId) !== rootCall) throw new ManagedAgentError()
+          }, getScope())
+        }))
+
+        return () => { for (const off of offs) off() }
+      }
+      listeners.push(listenScope(agent, () => active))
+
+      function installChildren(run: NonNullable<typeof active>) {
+        if (!childRuntime) return
+        const factory = recovered.createChildAdmission
+        if (!factory) throw new ManagedAgentError()
+        const causes = new Map<SubagentAdmissionRequest, Extract<import('./types.ts').OperationCause, { kind: 'tool' }>>()
+        run.childAdmission = factory(run.command, agent, childRuntime, (request) => {
+          current(); drain()
+          if (active !== run || poison || request.root !== agent || request.parent !== agent || request.session !== session) {
+            throw new ManagedAgentError()
+          }
+          const retained = causes.get(request)
+          if (retained) return retained
+          admissible()
+          const call = run.calls.get(request.toolCall.rootCallId), turn = run.turn
+          if (!turn || !call?.open || !call.reservedId || ctx.agents.currentInitiator() !== agent) throw new ManagedAgentError()
+          const cause = Object.freeze({ kind: 'tool' as const, sessionId: session.id, turnStartSeq: turn.seq,
+            callId: request.toolCall.callId, rootCallId: request.toolCall.rootCallId })
+          causes.set(request, cause); return cause
+        }, {
+          bound(binding, operationId) {
+            current(); drain()
+            if (active !== run || poison || run.children.has(binding.child) || binding.child.inbox.nextTurn.length
+              || binding.child.inbox.nextStep.length) throw new ManagedAgentError()
+            const bytes = JSON.stringify(binding.request.initialMessage)
+            if (run.inputBytes + Buffer.byteLength(bytes) > 4 * 1024 * 1024) throw new ManagedAgentError()
+            const scope = createAgentScope(binding.child, { operation: operationId, messageId: binding.request.initialMessage.id, bytes })
+            run.inputBytes += Buffer.byteLength(bytes)
+            const releases: (() => void)[] = []
+            const completion = childRuntime.completionOf(binding)
+            const childChecks: (() => void)[] = []
+            const work = { binding, scope, completion,
+              assertCurrent: () => { for (const check of childChecks) check() },
+              release: () => { for (const off of releases.splice(0)) off() }, input: undefined as Input | undefined }
+            run.children.set(binding.child, work)
+            // Rejection handlers are attached before releasing any child producer.
+            void completion.then((receipt) => { if (receipt.state !== 'joined') fail(); changed() }, () => { fail(); changed() })
+            try {
+              if (jobs) releases.push(jobs.attachAdmission(binding.child, {
+                admit() { return Promise.reject(new ManagedAgentError()) },
+                refuseCompletion() { throw new ManagedAgentError() },
+                publishCompletion() { return Promise.reject(new ManagedAgentError()) },
+                trackCollection() { throw new ManagedAgentError() },
+              }))
+              if (goals) {
+                const registration = goals.attachAdmission(binding.child, {
+                  changed,
+                  mutate() { throw new ManagedAgentError() },
+                  deliver() { return Promise.reject(new ManagedAgentError()) },
+                })
+                childChecks.push(() => { registration.assertCurrent() })
+                releases.push(() => { registration.dispose() })
+              }
+              releases.push(listenScope(binding.child, () => active === run ? scope : undefined))
+              current()
+            } catch (error) { fail(); throw error }
+          },
+          async beforeReturn(binding, operationId, message) {
+            current(); drain()
+            const work = run.children.get(binding.child)
+            if (work) {
+              while ([...guards.values()].some(scope => scope === work.scope)) await nextChange()
+              current(); drain(); work.assertCurrent()
+            }
+            if (active !== run || !work || work.binding !== binding || !work.scope.ended || !work.scope.claimed
+              || [...work.scope.calls.values()].some(call => call.open) || work.input || run.inputs.has(message.id)) {
               throw new ManagedAgentError()
             }
-          }
-          if (event.type === 'agent/inbox/spliced') {
-            const queue = inbox[event.data.target], removed = queue.splice(event.data.start, event.data.removedCount ?? 0,
-              ...event.data.inserted.map(message => message.id))
-            const run = active
-            for (const message of event.data.inserted) {
-              const input = run?.inputs.get(message.id)
-              if (!input || input.inserted || input.bytes !== JSON.stringify(message)) throw new ManagedAgentError()
-              input.inserted = event
+            const bytes = JSON.stringify(message)
+            if (run.inputBytes + Buffer.byteLength(bytes) > 4 * 1024 * 1024 || run.inputs.size >= 2048) {
+              throw new ManagedAgentError()
             }
-            if (event.data.outcome === 'canceled') for (const id of removed) {
-              const input = run?.inputs.get(id)
-              if (!input || input.claimed !== undefined) throw new ManagedAgentError()
-              input.canceled = event
-            }
-            changed()
-          } else if (event.type === 'user/message') {
-            const input = active?.inputs.get(event.data.id)
-            if (!input || input.committed || input.bytes !== JSON.stringify(event.data)) throw new ManagedAgentError()
-            input.committed = event; changed()
-          }
-          if (event.type === 'tool/call') capture({ kind: 'tool-start', seq: event.seq, turn: event.data.turn, callId: event.data.callId })
-          else if (event.type === 'tool/result') capture({ kind: 'tool-end', turn: event.data.turn, callId: event.data.message.toolCallId, messageId: event.data.message.id, event, failed: event.data.message.isError === true })
-          else if (event.type === 'turn/start') capture({ kind: 'start', seq: event.seq, turn: event.data.turn })
-          else if (event.type === 'turn/end') {
-            let outcome: 'done' | 'stopped' | 'failed' = 'failed'
-            if (event.data.reason.kind === 'completed') outcome = 'done'
-            else if (event.data.reason.kind === 'aborted') outcome = 'stopped'
-            capture({ kind: 'end', seq: event.seq, turn: event.data.turn, outcome })
-          }
-        } catch { fail() }
-      }))
-      listeners.push(ctx.on('agent/inbox/inserted', ({ agent: subject, message }) => {
-        if (subject !== agent) return
-        try {
-          const input = active?.inputs.get(message.id)
-          if (!input?.inserted || input.observed || input.bytes !== JSON.stringify(message)) { fail(); return }
-          input.observed = true
-        } catch { fail() }
-      }))
-      listeners.push(ctx.on('agent/inbox/claimed', ({ agent: subject, message, turn }) => {
-        if (subject !== agent) return
-        try {
-          const input = active?.inputs.get(message.id)
-          if (!input?.inserted || !input.observed || input.bytes !== JSON.stringify(message)) { fail(); return }
-          capture({ kind: 'claim', turn, messageId: message.id })
-        } catch { fail() }
-      }))
-      listeners.push(ctx.on('llm/dispatch-admission', async (_request, install) => {
-        const initiator = ctx.agents.currentInitiator()
-        if (initiator !== undefined && initiator !== agent) return
-        await admit('model', install, () => { if (ctx.agents.currentInitiator() !== agent) throw new ManagedAgentError() })
-      }))
-      listeners.push(ctx.on('tools/dispatch-admission', async (exec, install) => {
-        if (exec.agent !== undefined && exec.agent !== agent) return
-        const callId = exec.callId, rootCallId = exec.rootCallId, execution = exec
-        try { drain() } catch (error) { fail(); throw error }
-        const rootCall = active?.calls.get(rootCallId)
-        await admit('tool', install, () => {
-          if (execution.agent !== agent || ctx.agents.currentInitiator() !== agent
-            || execution.callId !== callId || execution.rootCallId !== rootCallId
-            || !rootCall?.open || !rootCall.reservedId || active?.calls.get(rootCallId) !== rootCall) throw new ManagedAgentError()
+            const admitted = run.command.admit({ kind: 'operation', operationId },
+              { kind: 'delivery', sessionId: session.id, messageId: message.id })
+            if (!admitted.admitted) throw new ManagedAgentError()
+            work.input = { operation: admitted.operationId, messageId: message.id, bytes }
+            run.inputs.set(message.id, work.input); run.inputBytes += Buffer.byteLength(bytes)
+            await recovered.acknowledgePrefix()
+            current(); drain()
+            if (active !== run || poison) throw new ManagedAgentError()
+          },
         })
-      }))
+      }
+      if (childRuntime) {
+        childRegistration = childRuntime.attachAdmission(agent, {
+          assertCurrent(request) {
+            if (!active?.childAdmission) throw new ManagedAgentError()
+            active.childAdmission.assertCurrent(request)
+          },
+          async prepare(request) {
+            if (!active?.childAdmission) throw new ManagedAgentError()
+            return active.childAdmission.prepare(request)
+          },
+        })
+      }
 
       async function finish(run: NonNullable<typeof active>): Promise<CommandResult> {
         try {
           // Re-enter only when the owned job set changes after a joined driver;
           // every pass awaits concrete work/notice promises, never idle polling.
-          let joinedCount = -1
+          let joinedCount = -1, childCount = -1
           while (true) {
             await agent.whenIdle(); drain()
             const admitted = [...run.jobs]; joinedCount = admitted.length
+            const children = [...run.children.values()]; childCount = children.length
+            await Promise.all(children.map(child => child.completion))
+            drain()
             await Promise.all(admitted.map(job => job.joined))
             await Promise.all(admitted.map(async (job) => {
               if (!job.notStarted) await job.decision.promise
@@ -710,7 +844,7 @@ export async function attachManagedAgentRoot(
                 continue
               }
             }
-            if (joinedCount === run.jobs.size) break
+            if (joinedCount === run.jobs.size && childCount === run.children.size) break
           }
           goalRegistration?.driver.close()
           await goalRegistration?.driver.join()
@@ -769,6 +903,18 @@ export async function attachManagedAgentRoot(
             }
             if (!run.command.settle(input.operation, input.canceled ? 'stopped' : 'done')) throw new ManagedAgentError()
           }
+          for (const child of run.children.values()) {
+            const receipt = await child.completion, input = child.input
+            if (receipt.state !== 'joined' || !input) throw new ManagedAgentError()
+            if (input.canceled) await ack(input.canceled)
+            else {
+              const turn = input.claimed === undefined ? undefined : run.turns.get(input.claimed)
+              if (!input.committed || !turn?.ended) throw new ManagedAgentError()
+              await ack(input.committed)
+            }
+            if (!run.command.settle(input.operation, input.canceled ? 'stopped' : 'done')) throw new ManagedAgentError()
+            child.release()
+          }
           for (const goal of run.goals) {
             if (!run.command.settle(goal.operation, run.abort.signal.aborted ? 'stopped' : 'done')) throw new ManagedAgentError()
           }
@@ -779,6 +925,8 @@ export async function attachManagedAgentRoot(
         } catch {
           fail()
           await run.cancel
+          await childRegistration?.join()
+          await Promise.all([...run.children.values()].map(child => child.completion))
           await goalRegistration?.driver.join()
           await Promise.all([...run.goalDeliveries.values()].map(work => work.promise))
           await Promise.all([...run.jobs].map(async (job) => {
@@ -814,14 +962,15 @@ export async function attachManagedAgentRoot(
               const abort = new AbortController()
               const result = root.open(request, abort)
               if (!result.opened) return Promise.resolve(result)
-              run = { command: result.command, deadlineAt: request.deadlineAt,
+              run = { agent, children: new Map(), command: result.command, deadlineAt: request.deadlineAt,
                 deadlineMono: options.clock.monotonicNow() + Math.max(0, request.deadlineAt - options.clock.wallNow()),
                 abort, message, messageBytes, inserted: false, claimed: false,
                 started: false, ended: false, turns: new Map(),
                 inputs: new Map([[message.id, { operation: result.command.promptOperationId,
                   messageId: message.id, bytes: messageBytes }]]),
-                inputBytes: Buffer.byteLength(messageBytes), calls: new Map(), jobs: new Set(), goals: [], goalMutations: [], goalDeliveries: new Map(), callCount: 0, outcome: 'failed' }
+                inputBytes: Buffer.byteLength(messageBytes), contextCount: 0, calls: new Map(), jobs: new Set(), goals: [], goalMutations: [], goalDeliveries: new Map(), callCount: 0, outcome: 'failed' }
               active = run
+              installChildren(run)
               abort.signal.addEventListener('abort', cancelOwned, { once: true })
               try { agent.followup(message) } catch { fail() }
               return Promise.resolve({ opened: true as const })
@@ -861,6 +1010,8 @@ export async function attachManagedAgentRoot(
             if (run && run.command.phase !== 'cut') { fail(); await run.cancel }
             if (run?.completion) await run.completion
             await agent.whenIdle()
+            await childRegistration?.dispose()
+            for (const child of run?.children.values() ?? []) child.release()
             for (const off of listeners.splice(0)) off()
             options.signal?.removeEventListener('abort', onAbort)
             lifecycle.abort(); disposed = true
@@ -873,10 +1024,14 @@ export async function attachManagedAgentRoot(
       return handle
     })
   } catch (error) {
-    options.signal?.removeEventListener('abort', onAbort)
-    for (const off of listeners.splice(0)) off()
-    lifecycle.abort()
-    if (owned[attachment] === token) Reflect.deleteProperty(owned, attachment)
+    try {
+      await childRegistration?.dispose()
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort)
+      for (const off of listeners.splice(0)) off()
+      lifecycle.abort()
+      if (owned[attachment] === token) Reflect.deleteProperty(owned, attachment)
+    }
     throw error
   }
 }

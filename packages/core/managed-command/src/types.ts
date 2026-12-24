@@ -155,7 +155,17 @@ export type ChildAdmissionFactory = (
   root: import('@deepseek-ai/dsh-agent').Agent,
   subagents: import('@deepseek-ai/dsh-subagent').SubagentRuntime,
   authorize: (request: import('@deepseek-ai/dsh-subagent').SubagentAdmissionRequest) => Extract<OperationCause, { kind: 'tool' }>,
+  hooks?: ChildProducerHooks,
 ) => import('@deepseek-ai/dsh-subagent').SubagentAdmission
+
+/** Foreground producer registration owned by the exact participant lifecycle. */
+export interface ChildProducerHooks {
+  /** Install guards after bound ACK, before initial input; failure refuses that input. */
+  bound(binding: import('@deepseek-ai/dsh-subagent').SubagentChildBinding, operationId: OperationId): void | Promise<void>
+  /** Join producer guards and reserve parent delivery before the final child ACK/publication. */
+  beforeReturn(binding: import('@deepseek-ai/dsh-subagent').SubagentChildBinding, operationId: OperationId,
+    message: import('@deepseek-ai/dsh-session').UserMessage): Promise<void>
+}
 
 /** Effect class authorized by one permit. */
 export type PermitEffect = 'model' | 'tool' | 'job' | 'activation'
@@ -369,11 +379,16 @@ declare module '@deepseek-ai/dsh-session/types' {
 
 /** Stable recovery exposes no append port for unresolved history. */
 export type SessionCommandJournalRecovery =
-  | { readonly status: 'ready'; readonly prior: Exclude<PriorCommandState, { state: 'unresolved' }>; readonly journal: CommandJournal; readonly createChildAdmission?: ChildAdmissionFactory }
+  | { readonly status: 'ready'; readonly prior: Exclude<PriorCommandState, { state: 'unresolved' }>; readonly journal: CommandJournal; readonly acknowledgePrefix: () => Promise<void>; readonly createChildAdmission?: ChildAdmissionFactory }
   | { readonly status: 'unresolved'; readonly prior: Extract<PriorCommandState, { state: 'unresolved' }> }
 
 /** Trusted in-process authority for one root Agent, admitted jobs, goals and exact completion inputs. */
 export interface ManagedAgentOptions {
+  /** Explicit direct-child runtime and already-restored participant lookup; no live adoption. */
+  readonly children?: {
+    readonly runtime: import('@deepseek-ai/dsh-subagent').SubagentRuntime
+    readonly participants: ChildParticipantResolver
+  }
   readonly clock: CommandClock
   readonly authority: PermitAuthority
   /** Synchronous current host/owner fence, repeated after awaits and before dispatch. */

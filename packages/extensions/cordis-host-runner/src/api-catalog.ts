@@ -6971,6 +6971,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'payload', description: '.cancelled - true when the wait ended because its cancellation signal aborted. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.' }],
   },
   {
+    name: 'agent/runtime-context-admission',
+    mode: 'waterfall',
+    signature: '\'agent/runtime-context-admission\'(this: Scoped<Agent>, payload: { agent: Agent; message: UserMessage; turn: number; step: number; signal: AbortSignal; install: (check: () => void) => void }, next: () => Promise<void>): Promise<void>',
+    summary: 'Admit the exact final runtime-context message immediately before append.',
+    description: 'Admit the exact final runtime-context message immediately before append. Calling and awaiting next() permits this one message; rejection or not delegating refuses the request. install() adds a synchronous authority check executed immediately before the driver appends after all listeners. A thenable check result refuses append and its rejection is observed. This is not inbox input or a new turn. Scoped listeners must retain authority across awaits. The driver checks its turn and signal again at append. With no listener it keeps the ordinary append behavior. Message source tags confer no authority.',
+    parameters: [{ name: 'payload', description: 'Exact message, active step and synchronous authority registration.' }],
+  },
+  {
     name: 'agent/status',
     mode: 'emit',
     signature: '\'agent/status\'(this: Scoped<Agent>, payload: { agent: Agent; status: AgentStatus }): void',
