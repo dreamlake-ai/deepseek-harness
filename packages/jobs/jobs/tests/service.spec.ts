@@ -88,6 +88,8 @@ describe('JobRegistry seam', () => {
     const id = ctx.jobs.start({ kind: 'bash', label: 'sleep 60', owner: caller, run: () => hooks })
     expect(id).toBe('bash-1')
 
+    await expect(ctx.jobs.startAdmitted({ kind: 'bash', label: 'unavailable', run: () => hooks }))
+      .rejects.toMatchObject({ code: 'JOB_ADMISSION_UNAVAILABLE' })
     const jobs = ctx.jobs
     expect(jobs.list(caller)).toHaveLength(1)
     expect(jobs.get(id, caller).status).toBe('running')

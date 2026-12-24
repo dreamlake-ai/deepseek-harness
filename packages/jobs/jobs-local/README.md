@@ -68,6 +68,8 @@ Starting work fails without a controller that serves the owner — loading `dsh-
 
 -----
 
+The local provider implements exact-Agent `attachAdmission` and awaited `startAdmitted`. Pending IDs count toward the owner limit, and queued metadata is captured before admission awaits. The one-use starter is available only during the synchronous gate call. Raw producer completion and the pump join are retained independently of the visible job record. A throwing teardown cancel can still force-fail and remove that record, but cannot resolve the raw join or release managed ownership. Failed output reads or lifecycle recording make the raw join uncertain. Ordinary owners keep their existing synchronous start, output and teardown behavior.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

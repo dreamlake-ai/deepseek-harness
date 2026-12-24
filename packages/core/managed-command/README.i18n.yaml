@@ -23,6 +23,9 @@
 /deepseek-ai-dsh-managed-command/attach-a-foreground-agent:
   en: c7dd12dcfda11236
   zh: aab63b5de38f279a
+/deepseek-ai-dsh-managed-command/attach-a-foreground-agent/root-jobs-collected-by-a-foreground-tool:
+  en: 2c5298ac37a944f6
+  zh: ee327c7dd04817da
 /deepseek-ai-dsh-managed-command/attach-a-foreground-agent/known-limitations:
-  en: dc688db85595fb88
-  zh: bb5313a70331e6d5
+  en: 862a17834897b203
+  zh: e8b2f59a8116051f

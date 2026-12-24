@@ -21,8 +21,8 @@ export type OperationId = Branded<'OperationId'>
 export type PermitId = Branded<'PermitId'>
 /** Idempotency identity of one stop request. */
 export type StopId = Branded<'StopId'>
-/** The jobs package's `JobId` brand, restated because that package is a prospective consumer of this one. */
-export type JobId = Branded<'JobId'>
+/** Exact job identity owned by the jobs registry. */
+export type JobId = import('@deepseek-ai/dsh-jobs').JobId
 /** The goal package's `GoalId` brand, restated because that package is a prospective consumer of this one. */
 export type GoalId = Branded<'GoalId'>
 
@@ -310,7 +310,7 @@ export type SessionCommandJournalRecovery =
   | { readonly status: 'ready'; readonly prior: Exclude<PriorCommandState, { state: 'unresolved' }>; readonly journal: CommandJournal }
   | { readonly status: 'unresolved'; readonly prior: Extract<PriorCommandState, { state: 'unresolved' }> }
 
-/** Trusted in-process authority for one foreground-only Agent attachment. */
+/** Trusted in-process authority for one foreground Agent and its admitted root jobs. */
 export interface ManagedAgentOptions {
   readonly clock: CommandClock
   readonly authority: PermitAuthority
@@ -328,7 +328,7 @@ export interface ManagedAgentHandle {
     | { readonly opened: false; readonly code: OpenRefusal }>
   /** Supply one exact external permit decision; never creates or renews a permit. */
   answerPermit(answer: PermitAnswer): boolean
-  /** Stop one exact command and join its foreground driver/accounting. */
+  /** Stop one exact command and join its driver, admitted jobs and accounting. */
   stop(request: StopCommandRequest): Promise<{ readonly state: StopState; readonly result?: CommandResult }>
   /** Read current in-process state under the host authority fence. */
   observe(): { readonly poisoned: boolean; readonly disposed: boolean; readonly phase?: CommandPhase; readonly ref?: CommandRef }

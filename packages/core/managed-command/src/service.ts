@@ -1,20 +1,23 @@
 /**
  * Foreground-only composition of the root ledger with an exact live Agent.
  * The host must mount and restore the real owning writer before attaching.
- * Jobs, goals and child producers require their own admission integration.
+ * Root jobs join their real producers and pumps; background notices, goals
+ * and child producers require their own admission integration.
  * @module
  */
-import type { Context } from '@deepseek-ai/cordis'
+import { symbols, type Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { freezeMessage } from '@deepseek-ai/dsh-llm'
 import type { DispatchGuard } from '@deepseek-ai/dsh-llm'
+import type { JobAdmission, JobExecution, JobOutcome } from '@deepseek-ai/dsh-jobs'
+import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import '@deepseek-ai/dsh-tools'
 import { ManagedCommandRoot, parseOpenCommandRequest, parseStopCommandRequest } from './index.ts'
 import type { ManagedCommand } from './index.ts'
 import { createSessionCommandJournal } from './journal.ts'
-import type { ManagedAgentHandle, ManagedAgentOptions, CommandResult, PermitEffect, OpenRefusal } from './types.ts'
+import type { ManagedAgentHandle, ManagedAgentOptions, CommandResult, PermitEffect, OpenRefusal, OperationId } from './types.ts'
 
 // Ownership lives on the exact Agent, not in a process-global registry/cache.
 const attachment = Symbol('managed foreground attachment')
@@ -23,8 +26,18 @@ type Fact =
   | { kind: 'start'; seq: SessionSeq; turn: number }
   | { kind: 'claim'; turn: number }
   | { kind: 'tool-start'; seq: SessionSeq; turn: number; callId: string }
-  | { kind: 'tool-end'; turn: number; callId: string }
+  | { kind: 'tool-end'; turn: number; callId: string; messageId: MessageId }
   | { kind: 'end'; seq: SessionSeq; turn: number; outcome: 'done' | 'failed' | 'stopped' }
+
+interface OwnedJob {
+  readonly operation: OperationId
+  readonly call: { seq: SessionSeq; open: boolean; messageId?: MessageId }
+  readonly joined: Promise<void>
+  execution?: JobExecution
+  outcome?: JobOutcome
+  notStarted?: boolean
+  cancelled?: boolean
+}
 
 /** A foreground attachment cannot prove its current identity or accounting. */
 export class ManagedAgentError extends HarnessError {
@@ -45,6 +58,8 @@ export async function attachManagedAgentRoot(
   ctx: Context, agent: Agent, options: ManagedAgentOptions,
 ): Promise<ManagedAgentHandle> {
   const session = agent.session
+  const jobs = ctx.get('jobs')
+  const jobsIdentity = jobs && Reflect.get(jobs, symbols.original)
   const owned = agent as OwnedAgent
   const token = {}
   const lifecycle = new AbortController()
@@ -66,7 +81,8 @@ export async function attachManagedAgentRoot(
     started: boolean
     ended: boolean
     turn?: { number: number; seq: SessionSeq }
-    calls: Map<string, { seq: SessionSeq; open: boolean }>
+    calls: Map<string, { seq: SessionSeq; open: boolean; messageId?: MessageId }>
+    jobs: Set<OwnedJob>
     callCount: number
     outcome: 'done' | 'failed' | 'stopped'
     completion?: Promise<CommandResult>
@@ -79,9 +95,10 @@ export async function attachManagedAgentRoot(
   let notifyGuards: (() => void) | undefined
 
   function current() {
+    const currentJobs = ctx.get('jobs')
     if (disposed || options.signal?.aborted || owned[attachment] !== token
       || ctx.get('agents')?.get(agent.id) !== agent || agent.session !== session
-      || ctx.get('sessions')?.get(session.id) !== session
+      || ctx.get('sessions')?.get(session.id) !== session || (currentJobs && Reflect.get(currentJobs, symbols.original)) !== jobsIdentity
       || ctx.get('sessionPersistence')?.durableLog(session) === undefined) throw new ManagedAgentError()
     checkWriter()
     options.assertCurrent()
@@ -93,8 +110,16 @@ export async function attachManagedAgentRoot(
     const run = active
     if (!run || run.cancel) return
     // Never append inbox/cancellation records inside Session publication.
-    run.cancel = Promise.resolve().then(() => { agent.cancel({ kind: 'hook', reason: 'managed command stopped' }) })
+    run.cancel = Promise.resolve().then(() => {
+      for (const job of run.jobs) cancelJob(job)
+      agent.cancel({ kind: 'hook', reason: 'managed command stopped' })
+    })
       .catch(() => { poison = true })
+  }
+  function cancelJob(job: OwnedJob) {
+    if (!job.execution || job.cancelled) return
+    job.cancelled = true
+    try { job.execution.cancel('managed command stopped') } catch { poison = true }
   }
   function fail() {
     poison = true
@@ -133,7 +158,7 @@ export async function attachManagedAgentRoot(
         } else if (fact.kind === 'tool-end') {
           const call = run.calls.get(fact.callId)
           if (!run.turn || run.turn.number !== fact.turn || !call?.open) throw new ManagedAgentError()
-          call.open = false
+          call.open = false; call.messageId = fact.messageId
         } else {
           if (!run.turn || run.turn.number !== fact.turn || !run.claimed || run.ended
             || !run.command.endTurn(session.id, run.turn.seq, fact.seq)) throw new ManagedAgentError()
@@ -203,12 +228,66 @@ export async function attachManagedAgentRoot(
           } catch (error) { guards.delete(guardToken); notifyGuards?.(); throw error }
         } catch (error) { fail(); throw error }
       }
+      const jobAdmission: JobAdmission = {
+        async admit(request) {
+          let ownedJob: OwnedJob | undefined
+          let done: ReturnType<typeof Promise.withResolvers<void>> | undefined
+          try {
+            drain()
+            const run = admissible(), turn = run.turn, identity = request.toolCall
+            const call = identity && run.calls.get(identity.rootCallId)
+            const exact = () => {
+              request.signal?.throwIfAborted()
+              if (request.owner !== agent || ctx.agents.currentInitiator() !== agent || !identity || !call?.open
+                || active !== run || run.turn !== turn || run.calls.get(identity.rootCallId) !== call) throw new ManagedAgentError()
+            }
+            exact()
+            if (!identity || !turn || !call) throw new ManagedAgentError()
+            const admitted = run.command.admit({ kind: 'tool', sessionId: session.id, turnStartSeq: turn.seq,
+              callId: identity.callId, rootCallId: identity.rootCallId }, { kind: 'job', sessionId: session.id, jobId: request.id })
+            if (!admitted.admitted) throw new ManagedAgentError()
+            done = Promise.withResolvers<void>()
+            const work: OwnedJob = { operation: admitted.operationId, call, joined: done.promise }
+            ownedJob = work; run.jobs.add(work)
+            if (!await journal.flush()) throw new ManagedAgentError()
+            exact(); if (admissible() !== run) throw new ManagedAgentError()
+            const permission = await run.command.requestPermit(work.operation, 'job')
+            exact(); if (!permission.granted || admissible() !== run) throw new ManagedAgentError()
+            let completed = false
+            const joined = done
+            return {
+              run(start) {
+                exact(); if (admissible() !== run) throw new ManagedAgentError()
+                const result = run.command.dispatch(permission.permit, start)
+                if (!result.dispatched) throw new ManagedAgentError()
+                return result.value
+              },
+              complete(outcome) {
+                if (completed) { fail(); return }
+                completed = true
+                if (outcome.state === 'not-started') {
+                  work.notStarted = true; joined.resolve(); return
+                }
+                if (outcome.execution) work.execution = outcome.execution
+                if (outcome.state === 'unknown') fail()
+                if (!work.execution) { joined.resolve(); fail(); return }
+                if (run.abort.signal.aborted || poison) cancelJob(work)
+                void work.execution.joined.then((result) => { work.outcome = result }, () => { fail() }).finally(joined.resolve)
+              },
+            }
+          } catch (error) {
+            if (ownedJob) ownedJob.notStarted = true
+            done?.resolve(); fail(); throw error
+          }
+        },
+      }
+      if (jobs) listeners.push(jobs.attachAdmission(agent, jobAdmission))
       listeners.push(ctx.on('session/event', (subject, event) => {
         if (subject !== session) return
         if (event.type === 'managed-command/record') lastManaged = event
         try {
           if (event.type === 'tool/call') capture({ kind: 'tool-start', seq: event.seq, turn: event.data.turn, callId: event.data.callId })
-          else if (event.type === 'tool/result') capture({ kind: 'tool-end', turn: event.data.turn, callId: event.data.message.toolCallId })
+          else if (event.type === 'tool/result') capture({ kind: 'tool-end', turn: event.data.turn, callId: event.data.message.toolCallId, messageId: event.data.message.id })
           else if (event.type === 'turn/start') capture({ kind: 'start', seq: event.seq, turn: event.data.turn })
           else if (event.type === 'turn/end') capture({ kind: 'end', seq: event.seq, turn: event.data.turn,
             outcome: event.data.reason.kind === 'completed' ? 'done' : event.data.reason.kind === 'aborted' ? 'stopped' : 'failed' })
@@ -251,16 +330,33 @@ export async function attachManagedAgentRoot(
         try {
           await agent.whenIdle()
           await run.cancel
+          await Promise.all([...run.jobs].map(job => job.joined))
           while (guards.size) await new Promise<void>((resolve) => { notifyGuards = resolve })
           notifyGuards = undefined
           current(); emptyInbox(); drain()
           if (poison || !run.inserted || !run.claimed || !run.ended || active !== run
             || [...run.calls.values()].some(call => call.open)) throw new ManagedAgentError()
+          for (const job of run.jobs) {
+            if (job.notStarted) {
+              if (!run.command.settle(job.operation, 'not-started')) throw new ManagedAgentError()
+              continue
+            }
+            if (!job.outcome || job.call.open || !job.call.messageId) throw new ManagedAgentError()
+            // The exact committed tool-result message succeeds the job before its settlement.
+            const delivery = run.command.admit({ kind: 'operation', operationId: job.operation },
+              { kind: 'delivery', sessionId: session.id, messageId: job.call.messageId })
+            if (!delivery.admitted) throw new ManagedAgentError()
+            let result: 'done' | 'failed' | 'stopped' = 'failed'
+            if (job.outcome.status === 'completed') result = 'done'
+            else if (job.outcome.status === 'killed') result = 'stopped'
+            if (!run.command.settle(job.operation, result) || !run.command.settle(delivery.operationId, 'done')) throw new ManagedAgentError()
+          }
           // No await between the final joined state check and selecting the cut.
           run.command.settle(run.command.promptOperationId, run.outcome)
         } catch {
           fail()
           await run.cancel
+          await Promise.all([...run.jobs].map(job => job.joined))
           // Failure does not release attachment or skip the real driver join.
           await agent.whenIdle()
           while (guards.size) await new Promise<void>((resolve) => { notifyGuards = resolve })
@@ -290,7 +386,7 @@ export async function attachManagedAgentRoot(
               const result = root.open(request, abort)
               if (!result.opened) return Promise.resolve(result)
               run = { command: result.command, abort, message, messageBytes, inserted: false, claimed: false,
-                started: false, ended: false, calls: new Map(), callCount: 0, outcome: 'failed' }
+                started: false, ended: false, calls: new Map(), jobs: new Set(), callCount: 0, outcome: 'failed' }
               active = run
               abort.signal.addEventListener('abort', cancelOwned, { once: true })
               try { agent.followup(message) } catch { fail() }

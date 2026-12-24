@@ -1043,6 +1043,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   JobView: 'jobs.md',
   JobChunk: 'jobs.md',
   JobSpec: 'jobs.md',
+  JobAdmission: 'jobs.md',
   JobHandle: 'jobs.md',
   JobHooks: 'jobs.md',
   JobOutcome: 'jobs.md',

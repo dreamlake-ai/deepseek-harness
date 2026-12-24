@@ -312,3 +312,40 @@ export interface JobEvents {
    */
   subscribe(filter: JobEventFilter, listener: JobEventListener): () => void
 }
+
+/** Registry-issued identity captured before admission awaits. */
+export interface JobAdmissionRequest {
+  readonly id: JobId
+  readonly owner: import('@deepseek-ai/dsh-agent').Agent
+  readonly toolCall?: Readonly<JobToolCall>
+  readonly signal?: AbortSignal
+}
+
+/** Actual resource lifetime, independent of forced terminal registry projections. */
+export interface JobExecution {
+  readonly id: JobId
+  /** Resolves only after raw producer completion, final pump drain and lifecycle recording; rejects on uncertain accounting. */
+  readonly joined: Promise<JobOutcome>
+  /** Signal the captured producer, including after a forced terminal projection. */
+  cancel(reason?: string): void
+}
+
+/** Completion of the synchronous admission gate, not completion of the producer. */
+export type JobAdmissionOutcome =
+  | { readonly state: 'not-started' }
+  | { readonly state: 'started'; readonly execution: JobExecution }
+  | { readonly state: 'unknown'; readonly execution?: JobExecution }
+
+/** One admission decision, usable only during the registry's synchronous dispatch call. */
+export interface JobAdmissionPermit {
+  /** Invoke the registry starter exactly once, synchronously, and return its exact id. */
+  run(start: () => JobId): JobId
+  /** Retain started work and join it even when dispatch threw after startup; must not throw. */
+  complete(outcome: JobAdmissionOutcome): void
+}
+
+/** Exact-owner admission port; observers of registered jobs cannot substitute for it. */
+export interface JobAdmission {
+  /** Obtain durable authority before returning a one-use synchronous starter gate. */
+  admit(request: JobAdmissionRequest): Promise<JobAdmissionPermit>
+}

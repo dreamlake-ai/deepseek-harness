@@ -10,6 +10,10 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
  * - `JOB_FOREIGN_SESSION` — the job belongs to another Session.
  * - `JOB_OWNER_NOT_LIVE` — the owning Agent is no longer live.
  * - `JOB_OWNER_REGISTRY_UNAVAILABLE` — a job names an owner, but the composition has no Agent registry to resolve it.
+ * - `JOB_ADMISSION_UNAVAILABLE` — this provider does not implement awaited admission.
+ * - `JOB_ADMISSION_REQUIRED` — synchronous start would bypass an attached owner admission.
+ * - `JOB_ADMISSION_REFUSED` — admission, current ownership or the one-use starter was refused.
+ * - `JOB_START_UNKNOWN` — the starter was entered, so effects may have occurred; do not resend.
  * - `JOB_LIMIT_REACHED` — the registry's configured job limit is reached.
  */
 export const JOB_ERROR_CODES = [
@@ -19,6 +23,10 @@ export const JOB_ERROR_CODES = [
   'JOB_OWNER_NOT_LIVE',
   'JOB_OWNER_REGISTRY_UNAVAILABLE',
   'JOB_LIMIT_REACHED',
+  'JOB_ADMISSION_UNAVAILABLE',
+  'JOB_ADMISSION_REQUIRED',
+  'JOB_ADMISSION_REFUSED',
+  'JOB_START_UNKNOWN',
 ] as const
 
 /** One code from {@link JOB_ERROR_CODES}. */

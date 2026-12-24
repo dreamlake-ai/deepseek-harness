@@ -58,6 +58,10 @@ Any preflight rejection leaves no job id or registered work. The seam exports `J
 
 -----
 
+`attachAdmission(owner, admission)` installs an effect-scoped, exact-Agent admission port. A provider that does not implement it refuses attachment. While attached, synchronous `start` refuses that owner with `JOB_ADMISSION_REQUIRED`; ordinary owners retain synchronous behavior. A managed initiating Agent cannot bypass admission by omitting ownership or naming another owner. `startAdmitted(spec, signal)` reserves a registry-issued ID and snapshots registration inputs before awaiting the port. It rechecks owner, controller, capacity, cancellation and attachment before a single synchronous starter. The port must return its exact ID without deferring or duplicating the starter. A throw after entry is `JOB_START_UNKNOWN`, including when the producer never returned hooks; retain ownership and do not resend.
+
+The port receives a completion receipt containing any captured `JobExecution`. Its `joined` promise waits for the raw producer and final output-pump drain, and rejects failed recording, rejected producer completion, failed output or cancellation uncertainty. Forced terminal projections and released waiters do not join those resources. Detachment keeps synchronous refusal while admission or captured work is pending, and indefinitely when its outcome is uncertain. The trusted admission owner reserves the selected successor delivery before settling the job; registry events cannot authorize effects.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

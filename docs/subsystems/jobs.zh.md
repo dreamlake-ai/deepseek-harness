@@ -476,6 +476,24 @@ Implementations must honor these semantics:
 abstract start(spec: JobSpec): JobId
 
 /**
+ * Register exact-owner admission. Providers without this capability refuse;
+ * synchronous start must refuse this owner until joined detachment.
+ * @param owner - exact live Agent, not only its Session id.
+ * @param admission - trusted durable admission and resource-accounting port.
+ * @returns effect-scoped disposer; pending or unjoined work keeps refusal active.
+ */
+attachAdmission(owner: Agent, admission: JobAdmission): () => void
+
+/**
+ * Reserve identity before awaited admission, then revalidate and invoke one
+ * synchronous starter. Never retry after an unknown startup outcome.
+ * @param spec - immutable registration inputs and deferred synchronous producer.
+ * @param signal - cancellation checked after awaits and before starting work.
+ * @returns the issued job id after admission and registration.
+ */
+startAdmitted(spec: JobSpec, signal?: AbortSignal): Promise<JobId>
+
+/**
  * List caller-owned and unowned jobs in registration order.
  * @param caller - reading session; omission sees only unowned jobs.
  * @returns fresh projections.
@@ -558,7 +576,7 @@ abstract remove(id: JobId, caller?: SessionId): void
 abstract attachController(name: string): () => void
 ```
 
-Types: [SessionId](core.zh.md)
+Types: [Agent](core.zh.md) · [SessionId](core.zh.md)
 
 Source: [`packages/jobs/jobs/src/index.ts`](../../packages/jobs/jobs/src/index.ts)
 <!-- END GENERATED cordis-surface -->

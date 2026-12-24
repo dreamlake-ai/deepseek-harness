@@ -10,13 +10,20 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { JobError } from './error.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { installJobArchiveAdmission } from './archive-admission.ts'
-import type { JobEvents, JobId, JobOutputRead, JobRead, JobSpec, JobView } from './types.ts'
+import type { JobAdmission, JobEvents, JobId, JobOutputRead, JobRead, JobSpec, JobView } from './types.ts'
 
 export { JobId } from './brand.ts'
 export { JOB_ERROR_CODES, JobError, type JobErrorCode } from './error.ts'
 export type {
+  JobAdmission,
+  JobAdmissionRequest,
+  JobAdmissionPermit,
+  JobAdmissionOutcome,
+  JobExecution,
   JobAppendOptions,
   JobChannel,
   JobChunk,
@@ -112,6 +119,30 @@ export abstract class JobRegistry extends Service {
    * @returns the registry-issued `<kind>-<short-uuid>` id.
    */
   abstract start(spec: JobSpec): JobId
+
+  /**
+   * Register exact-owner admission. Providers without this capability refuse;
+   * synchronous start must refuse this owner until joined detachment.
+   * @param owner - exact live Agent, not only its Session id.
+   * @param admission - trusted durable admission and resource-accounting port.
+   * @returns effect-scoped disposer; pending or unjoined work keeps refusal active.
+   */
+  attachAdmission(owner: Agent, admission: JobAdmission): () => void {
+    void owner; void admission
+    throw new JobError('job admission is unsupported by this provider', 'JOB_ADMISSION_UNAVAILABLE')
+  }
+
+  /**
+   * Reserve identity before awaited admission, then revalidate and invoke one
+   * synchronous starter. Never retry after an unknown startup outcome.
+   * @param spec - immutable registration inputs and deferred synchronous producer.
+   * @param signal - cancellation checked after awaits and before starting work.
+   * @returns the issued job id after admission and registration.
+   */
+  startAdmitted(spec: JobSpec, signal?: AbortSignal): Promise<JobId> {
+    void spec; void signal
+    return Promise.reject(new JobError('job admission is unsupported by this provider', 'JOB_ADMISSION_UNAVAILABLE'))
+  }
 
   /**
    * List caller-owned and unowned jobs in registration order.

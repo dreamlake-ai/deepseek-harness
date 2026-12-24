@@ -3125,6 +3125,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the registry-issued `<kind>-<short-uuid>` id.',
       },
       {
+        signature: 'attachAdmission(owner: Agent, admission: JobAdmission): () => void',
+        description: 'Register exact-owner admission. Providers without this capability refuse; synchronous start must refuse this owner until joined detachment.',
+        parameters: [{ name: 'owner', description: 'exact live Agent, not only its Session id.' }, { name: 'admission', description: 'trusted durable admission and resource-accounting port.' }],
+        returns: 'effect-scoped disposer; pending or unjoined work keeps refusal active.',
+      },
+      {
+        signature: 'startAdmitted(spec: JobSpec, signal?: AbortSignal): Promise<JobId>',
+        description: 'Reserve identity before awaited admission, then revalidate and invoke one synchronous starter. Never retry after an unknown startup outcome.',
+        parameters: [{ name: 'spec', description: 'immutable registration inputs and deferred synchronous producer.' }, { name: 'signal', description: 'cancellation checked after awaits and before starting work.' }],
+        returns: 'the issued job id after admission and registration.',
+      },
+      {
         signature: 'abstract list(caller?: SessionId): JobView[]',
         description: 'List caller-owned and unowned jobs in registration order.',
         parameters: [{ name: 'caller', description: 'reading session; omission sees only unowned jobs.' }],
@@ -10255,6 +10267,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface InvokeRemoteRequest {\n    readonly namespace: string;\n    readonly method: string;\n    readonly args: Readonly<Record<string, unknown>>;\n    readonly uplink?: AsyncIterable<unknown>;\n    readonly uplinkWindow?: RemoteUplinkWindow | undefined;\n    readonly peer: PeerScope;\n    readonly signal?: AbortSignal;\n}',
   },
   {
+    name: 'JobAdmission',
+    declaration: 'export interface JobAdmission {\n    admit(request: JobAdmissionRequest): Promise<JobAdmissionPermit>;\n}',
+  },
+  {
+    name: 'JobAdmissionOutcome',
+    declaration: 'export type JobAdmissionOutcome = {\n    readonly state: \'not-started\';\n} | {\n    readonly state: \'started\';\n    readonly execution: JobExecution;\n} | {\n    readonly state: \'unknown\';\n    readonly execution?: JobExecution;\n};',
+  },
+  {
+    name: 'JobAdmissionPermit',
+    declaration: 'export interface JobAdmissionPermit {\n    run(start: () => JobId): JobId;\n    complete(outcome: JobAdmissionOutcome): void;\n}',
+  },
+  {
+    name: 'JobAdmissionRequest',
+    declaration: 'export interface JobAdmissionRequest {\n    readonly id: JobId;\n    readonly owner: import(\'@deepseek-ai/dsh-agent\').Agent;\n    readonly toolCall?: Readonly<JobToolCall>;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
     name: 'JobAppendOptions',
     declaration: 'export interface JobAppendOptions {\n    channel?: JobChannel;\n    gapBefore?: true;\n}',
   },
@@ -10281,6 +10309,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'JobEvents',
     declaration: 'export interface JobEvents {\n    subscribe(filter: JobEventFilter, listener: JobEventListener): () => void;\n}',
+  },
+  {
+    name: 'JobExecution',
+    declaration: 'export interface JobExecution {\n    readonly id: JobId;\n    readonly joined: Promise<JobOutcome>;\n    cancel(reason?: string): void;\n}',
   },
   {
     name: 'JobFollowFrame',
