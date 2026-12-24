@@ -8,7 +8,7 @@ import { expect, it } from 'vitest'
 import type { SessionCommandFrame } from '@deepseek-ai/dsh-api-session-controller/types'
 import { withDefaultWeb, webGet, webRequest } from './default-web-process.ts'
 
-it('uses the default Web preset for cold marker recovery, a real child and a second command', async (test) => {
+it('uses the default Web preset for cold marker recovery, a real child and four commands', async (test) => {
   let patch = ''
   await withDefaultWeb(test, async (app) => {
     await app.request('roster')
@@ -50,7 +50,7 @@ it('uses the default Web preset for cold marker recovery, a real child and a sec
     const abort = () => { socket.terminate() }; test.signal.addEventListener('abort', abort, { once: true })
     try {
       await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject) })
-      for (const suffix of ['first', 'second']) {
+      for (const suffix of ['first', 'second', 'third', 'fourth']) {
         const address = { sessionId: 'generated-managed-web-root', ref: { version: 1, commandId: suffix, requestId: suffix, attemptId: 'attempt', launchId: 'launch' } }
         socket.send(JSON.stringify({ type: 'open', streamId: suffix, endpoint: 'session/commandObserve', payload: { args: { request: address } } }))
         expect(await next()).toMatchObject({ type: 'item', value: { kind: 'ready', ...address } })

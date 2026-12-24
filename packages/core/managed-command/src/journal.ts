@@ -393,7 +393,10 @@ async function verifyRestoredChild(
   if (resolved === undefined || resolved.session.id !== participant.childSessionId) throw new ManagedCommandJournalError()
   const { session, persistence } = resolved, sequence = session.seq, view = persistence.durableLog(session)
   const restoredAt = participant.throughSeq + 1
-  if (sequence !== restoredAt + 1 || session.firstLiveSeq !== restoredAt || session.firstLifecycleSeq !== restoredAt
+  const liveFrom = session.firstLiveSeq
+  // A sole empty end-seed may already be persisted; restoring it again appends no row.
+  if (sequence !== restoredAt + 1 || session.firstLifecycleSeq !== liveFrom
+    || (liveFrom !== restoredAt && liveFrom !== sequence)
     || view?.recoveryEntries === undefined) throw new ManagedCommandJournalError()
   const recoveryEntries = view.recoveryEntries.bind(view)
   let final: SessionEvent | undefined, initial = false, resume = false

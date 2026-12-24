@@ -112,7 +112,7 @@ async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: stri
       } catch (error) { toolError = error; throw error }
       finally { toolDone.resolve() }
     } }))
-  const restored: { close: () => Promise<void>; detach: () => void }[] = []
+  const restored: { id: SessionId; close: () => Promise<void>; detach: () => void }[] = []
   onTestFinished(async () => {
     vi.restoreAllMocks(); command.settle(command.promptOperationId, 'lost'); await registration.dispose(); await owner.dispose()
     for (const item of restored.reverse()) { item.detach(); await item.close() }
@@ -123,7 +123,13 @@ async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: stri
     const data = await ctx.sessionData.open(sessionId, { mode: 'write' })
     const session = ctx.sessions.prepare(data, { mode: 'restore' }); await data.flush()
     const detach = ctx.sessions.enter(session); ctx.sessions.announce(session)
-    restored.push({ close: () => data.close(), detach }); return session
+    restored.push({ id: sessionId, close: () => data.close(), detach }); return session
+  }
+  async function closeRestored(sessionId: SessionId) {
+    const index = restored.findIndex(item => item.id === sessionId)
+    if (index < 0) throw new Error('missing restored fixture Session')
+    const [item] = restored.splice(index, 1)
+    item!.detach(); await item!.close()
   }
   async function run() {
     root.followup(message)
@@ -134,7 +140,7 @@ async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: stri
     expect(command.settle(command.promptOperationId, 'done')).toBe(true)
     return command.result
   }
-  return { ctx, root, rootWriter, owner, directory, adapter, command, ledger, message, run, restore, registration, admission,
+  return { ctx, root, rootWriter, owner, directory, adapter, command, ledger, message, run, restore, closeRestored, registration, admission,
     toolEntered, toolDone, hooks, permits, journal: recovered.journal, deny: () => { allowed = false },
     get request() { return request! }, get binding() { return binding! },
     get participant() { return participant! }, get activation() { return activation! } }
@@ -157,6 +163,29 @@ it.each(['none', 'zstd'] as const)('persists real child return then normally res
     { participants: { resolve: async row => row.childSessionId === child.id
       ? { session: child, persistence: f.ctx.sessionPersistence } : undefined } })
   expect(result).toMatchObject({ status: 'ready', prior: { state: 'cut' } })
+})
+
+
+it.each(['none', 'zstd'] as const)('recovers the same child through three persisted restore cycles %s', async (compression) => {
+  const f = await fixture(compression)
+  expect(await f.run()).toMatchObject({ state: 'cut', durable: true })
+  await f.registration.dispose(); await f.owner.dispose()
+  let previousChild: readonly SessionEvent[] | undefined
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const child = await f.restore(f.request.childId), root = await f.restore(f.root.id)
+    const returned = (await root.readEvents()).filter(e => e.type === 'managed-command/participant')
+      .map(e => e.data).filter(e => e.phase === 'returned').at(-1)!
+    expect(child.seq).toBe(returned.throughSeq + 2)
+    expect(child.firstLiveSeq).toBe(returned.throughSeq + (cycle === 0 ? 1 : 2))
+    expect(child.firstLifecycleSeq).toBe(child.firstLiveSeq)
+    const events = await child.readEvents()
+    if (previousChild !== undefined) expect(events).toEqual(previousChild)
+    previousChild = events
+    expect(await createSessionCommandJournal(root, f.ctx.sessionPersistence, { participants: {
+      resolve: async () => ({ session: child, persistence: f.ctx.sessionPersistence }),
+    } })).toMatchObject({ status: 'ready', prior: { state: 'cut' } })
+    await f.closeRestored(child.id); await f.closeRestored(root.id)
+  }
 })
 
 
@@ -186,15 +215,36 @@ it.each(['joined', 'final-owner-loss'] as const)('returned proof waits for actua
   }
 })
 
-it.each(['preexisting-marker', 'modified-marker', 'additional-tail', 'wrong-handle', 'missing-child'] as const)('refuses child recovery with %s', async (mode) => {
+it.each(['none', 'zstd'] as const)('accepts a byte-equivalent preexisting empty marker as inert restored state %s', async (compression) => {
+  const f = await fixture(compression)
+  expect(await f.run()).toMatchObject({ state: 'cut' })
+  await f.registration.dispose(); await f.owner.dispose()
+  const handle = await f.ctx.sessionPersistence.open(f.request.childId, 'write')
+  const marker = { type: 'session/end-seed' as const, seq: SessionSeq(f.binding.session.seq), time: Date.now(), data: {} }
+  await handle.append([marker]); await handle.close()
+  const child = await f.restore(f.request.childId), root = await f.restore(f.root.id)
+  expect((await child.readEvents()).at(-1)).toEqual(marker)
+  expect(child.firstLiveSeq).toBe(child.seq)
+  expect(child.firstLifecycleSeq).toBe(child.seq)
+  // Storage cannot distinguish identical inert rows by origin; exact prefix checks still apply.
+  expect(await createSessionCommandJournal(root, f.ctx.sessionPersistence, { participants: {
+    resolve: async () => ({ session: child, persistence: f.ctx.sessionPersistence }),
+  } })).toMatchObject({ status: 'ready', prior: { state: 'cut' } })
+})
+
+it.each(['none', 'zstd'] as const)('refuses an actually persisted inherited marker %s', async (compression) => {
+  const f = await fixture(compression)
+  await f.run(); await f.registration.dispose(); await f.owner.dispose()
+  const handle = await f.ctx.sessionPersistence.open(f.request.childId, 'write')
+  await handle.append([{ type: 'session/end-seed', seq: SessionSeq(f.binding.session.seq), time: Date.now(), data: { inherited: true } }])
+  await handle.close()
+  await expect(f.restore(f.request.childId)).rejects.toMatchObject({ name: 'SessionPersistenceCorruptionError' })
+})
+
+it.each(['modified-marker', 'additional-tail', 'wrong-handle', 'missing-child'] as const)('refuses child recovery with %s', async (mode) => {
   const f = await fixture()
   expect(await f.run()).toMatchObject({ state: 'cut' })
   await f.registration.dispose(); await f.owner.dispose()
-  if (mode === 'preexisting-marker') {
-    const handle = await f.ctx.sessionPersistence.open(f.request.childId, 'write')
-    await handle.append([{ type: 'session/end-seed', seq: SessionSeq(f.binding.session.seq), time: Date.now(), data: {} }])
-    await handle.close()
-  }
   const child = await f.restore(f.request.childId), root = await f.restore(f.root.id)
   const foreign = mode === 'wrong-handle' ? await fixture() : undefined
   if (mode === 'modified-marker') {
@@ -207,6 +257,51 @@ it.each(['preexisting-marker', 'modified-marker', 'additional-tail', 'wrong-hand
   const resolver = { resolve: async () => mode === 'missing-child' ? undefined : {
     session: child, persistence: foreign?.ctx.sessionPersistence ?? f.ctx.sessionPersistence } }
   await expect(createSessionCommandJournal(root, f.ctx.sessionPersistence, { participants: resolver })).rejects.toBeDefined()
+})
+
+it.each(['initial-row', 'final-row', 'marker-row', 'lifecycle-cursor'] as const)('refuses changed child recovery evidence after repeated restore: %s', async (mode) => {
+  const f = await fixture()
+  await f.run(); await f.registration.dispose(); await f.owner.dispose()
+  const first = await f.restore(f.request.childId)
+  await f.closeRestored(first.id)
+  const child = await f.restore(f.request.childId), root = await f.restore(f.root.id)
+  const rows = await child.readEvents(), finalSeq = child.seq - 2
+  const before = root.seq
+  let changes = 0
+  function changed(event: SessionEvent): SessionEvent {
+    if (mode === 'initial-row' && event.type === 'agent/inbox/spliced') {
+      changes++; return { ...event, data: { ...event.data, inserted: [] } }
+    }
+    if (mode === 'final-row' && event.seq === finalSeq) {
+      changes++; return { ...event, time: event.time + 1 }
+    }
+    if (mode === 'marker-row' && event.seq === finalSeq + 1) {
+      changes++; return { seq: event.seq, time: event.time, type: 'session/end-seed', data: { inherited: true } }
+    }
+    return event
+  }
+  const view = f.ctx.sessionPersistence.durableLog(child)!, scan = view.recoveryEntries!.bind(view)
+  view.recoveryEntries = options => (async function* () {
+    for await (const bytes of scan(options)) {
+      const decoded: unknown = JSON.parse(Buffer.from(bytes).toString('utf8'))
+      if (decoded === null || typeof decoded !== 'object' || !('seq' in decoded) || typeof decoded.seq !== 'number') {
+        throw new Error('invalid fixture row')
+      }
+      const event = rows.find(row => row.seq === decoded.seq)
+      if (event === undefined) throw new Error('missing fixture row')
+      yield Buffer.from(JSON.stringify(changed(event)) + '\n')
+    }
+  })()
+  const read = child.readEvents.bind(child)
+  vi.spyOn(child, 'readEvents').mockImplementation(async (...args) => (await read(...args)).map(changed))
+  const durableLog = f.ctx.sessionPersistence.durableLog.bind(f.ctx.sessionPersistence)
+  vi.spyOn(f.ctx.sessionPersistence, 'durableLog').mockImplementation(session => session === child ? view : durableLog(session))
+  if (mode === 'lifecycle-cursor') Object.defineProperty(child, 'firstLifecycleSeq', { value: child.firstLiveSeq - 1 })
+  await expect(createSessionCommandJournal(root, f.ctx.sessionPersistence, { participants: {
+    resolve: async () => ({ session: child, persistence: f.ctx.sessionPersistence }),
+  } })).rejects.toMatchObject({ code: 'MANAGED_COMMAND_JOURNAL' })
+  if (mode !== 'lifecycle-cursor') expect(changes).toBeGreaterThan(0)
+  expect(root.seq).toBe(before)
 })
 
 it('refuses a child append during the final owning reader recheck', async () => {
