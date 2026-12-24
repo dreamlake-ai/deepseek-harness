@@ -163,6 +163,8 @@ interface GoalChanged {
 
 [`GoalService`](../../packages/goal/goal/src/index.ts) resolves creation defaults, reads strict replay from the optionally registered `goal` projection, enforces exact-live-agent identity and compare-and-set mutations, and emits contained `goal/changed` notifications. Its first dependent access fails if the projection registry or key is absent. The package [README](../../packages/goal/goal/README.md) defines the callable API and model-visible contract.
 
+`GoalAdmission` binds synchronous `GoalMutationRequest`/`GoalMutationReceipt` commits and asynchronous `GoalDeliveryRequest`/`GoalDeliveryReceipt` publication to one exact Agent. `GoalToolCall` identifies the executing tool and root call. `GoalDriver` closes admission and joins its actual scheduler; `GoalDriverRegistration` owns its restrictive mutation scope. `GoalAdmissionRegistration` retains that driver and refuses replacement before release. These host-only types do not alter the goal wire projection or durable goal payload.
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -178,6 +180,36 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 Goal service (`ctx.goals`) backed exclusively by the owning session log.
 
 ```ts cordis-catalog
+/** Attribute synchronous mutations to the exact initiating tool.
+ * @param agent - exact live owner.
+ * @param call - retained tool and root call IDs.
+ * @param invoke - synchronous goal mutation.
+ * @returns the unmodified mutation result.
+ */
+fromTool<T>(agent: Agent, call: GoalToolCall, invoke: () => T): T
+
+/** Register the exact scheduler; the owner must close and join before disposal.
+ * @param agent - exact live owner.
+ * @param driver - scheduler implementation.
+ * @returns owned synchronous mutation scope and disposer.
+ */
+attachDriver(agent: Agent, driver: GoalDriver): GoalDriverRegistration
+
+/** Bind one managed owner to the current scheduler without adopting armed work.
+ * @param agent - exact live owner.
+ * @param admission - synchronous mutation and joined delivery accounting.
+ * @returns retained scheduler and attachment disposer.
+ */
+attachAdmission(agent: Agent, admission: GoalAdmission): GoalAdmissionRegistration
+
+/** Publish a pre-created round or deferred tool context through current admission.
+ * @param agent - exact live owner.
+ * @param input - complete message and exact revision/cause.
+ * @param publish - synchronous one-shot input submission.
+ * @returns publication decision; durability is accounted separately.
+ */
+deliver(agent: Agent, input: GoalDeliveryRequest, publish: (message: UserMessage) => void): Promise<GoalDeliveryReceipt>
+
 /**
  * Read the current goal for one exact live agent.
  * @param agent - owning live agent.
@@ -264,7 +296,7 @@ block(agent: Agent, ref: GoalRef, reason: GoalBlockReason): GoalView
 @Remote('create') remoteExportCreate(agent: Agent, request: CreateGoalRequest): CreateGoalResult
 ```
 
-Types: [Agent](core.md)
+Types: [Agent](core.md) · [UserMessage](session.md)
 
 Source: [`packages/goal/goal/src/index.ts`](../../packages/goal/goal/src/index.ts)
 

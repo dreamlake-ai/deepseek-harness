@@ -6,6 +6,7 @@
  * @module
  */
 import { symbols, type Context } from '@deepseek-ai/cordis'
+import type { GoalAdmission, GoalAdmissionRegistration, GoalMutationRequest, GoalMutationReceipt, GoalDeliveryRequest, GoalDeliveryReceipt } from '@deepseek-ai/dsh-goal'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { freezeMessage } from '@deepseek-ai/dsh-llm'
@@ -54,6 +55,17 @@ interface Turn {
   anchor?: Input
   ended: boolean
 }
+interface OwnedGoal {
+  readonly operation: OperationId
+  readonly id: string
+  readonly revision: number
+}
+interface OwnedGoalDelivery {
+  readonly request: GoalDeliveryRequest
+  readonly input: Input
+  readonly promise: Promise<GoalDeliveryReceipt>
+  entered: boolean
+}
 interface OwnedJob {
   readonly operation: OperationId
   readonly call: Call
@@ -94,6 +106,10 @@ export async function attachManagedAgentRoot(
   ctx: Context, agent: Agent, options: ManagedAgentOptions,
 ): Promise<ManagedAgentHandle> {
   const session = agent.session
+  const goals = ctx.get('goals')
+  const goalsIdentity = goals && Reflect.get(goals, symbols.original)
+  let goalRegistration: GoalAdmissionRegistration | undefined
+  let expectedGoalChange: GoalMutationRequest | undefined
   const jobs = ctx.get('jobs')
   const jobsIdentity = jobs && Reflect.get(jobs, symbols.original)
   const owned = agent as OwnedAgent
@@ -124,6 +140,9 @@ export async function attachManagedAgentRoot(
     inputBytes: number
     calls: Map<string, Call>
     jobs: Set<OwnedJob>
+    goals: OwnedGoal[]
+    goalMutations: GoalMutationReceipt[]
+    goalDeliveries: Map<MessageId, OwnedGoalDelivery>
     callCount: number
     outcome: 'done' | 'failed' | 'stopped'
     completion?: Promise<CommandResult>
@@ -145,6 +164,9 @@ export async function attachManagedAgentRoot(
       || ctx.get('agents')?.get(agent.id) !== agent || agent.session !== session
       || ctx.get('sessions')?.get(session.id) !== session || (currentJobs && Reflect.get(currentJobs, symbols.original)) !== jobsIdentity
       || ctx.get('sessionPersistence')?.durableLog(session) === undefined) throw new ManagedAgentError()
+    const currentGoals = ctx.get('goals')
+    if ((currentGoals && Reflect.get(currentGoals, symbols.original)) !== goalsIdentity) throw new ManagedAgentError()
+    goalRegistration?.assertCurrent()
     checkWriter()
     options.assertCurrent()
   }
@@ -154,6 +176,7 @@ export async function attachManagedAgentRoot(
   function cancelOwned() {
     const run = active
     if (!run || run.cancel) return
+    try { goalRegistration?.driver.close() } catch { poison = true }
     // Never append inbox/cancellation records inside Session publication.
     run.cancel = Promise.resolve().then(() => {
       for (const job of run.jobs) cancelJob(job)
@@ -302,6 +325,122 @@ export async function attachManagedAgentRoot(
         current(); completionWriter.encodedEntry(event); completionWriter.encodedEntry(result.through)
         if (result.liveFromSeq > event.seq || result.through.seq < event.seq) throw new ManagedAgentError()
         return result.through.seq
+      }
+      const goalAdmission: GoalAdmission = {
+        changed,
+        mutate(request, commit) {
+          try {
+            current(); drain()
+            const run = active
+            if (!run || poison || disposing || run.command.phase !== 'open' || run.abort.signal.aborted
+              || options.clock.monotonicNow() >= run.deadlineMono
+              || request.agent !== agent || request.session !== session) throw new ManagedAgentError()
+            const initiator = ctx.agents.currentInitiator()
+            const call = request.toolCall && run.calls.get(request.toolCall.rootCallId)
+            let cause: import('./types.ts').OperationCause
+            if (request.driver) {
+              const previous = run.goals.findLast(goal => goal.id === request.previous?.id && goal.revision === request.previous.revision)
+              if (request.driver !== goalRegistration?.driver || !previous
+                || !['pause', 'block'].includes(request.change.operation)) throw new ManagedAgentError()
+              cause = { kind: 'operation', operationId: previous.operation }
+            } else {
+              if (initiator !== agent || !run.turn || !call?.open || !call.reservedId || !request.toolCall
+                || run.ended || !run.claimed) throw new ManagedAgentError()
+              cause = { kind: 'tool', sessionId: session.id, turnStartSeq: run.turn.seq,
+                callId: request.toolCall.callId, rootCallId: request.toolCall.rootCallId }
+            }
+            if (run.goalMutations.length >= 2048) throw new ManagedAgentError()
+            if (request.activation === 'armed' && request.change.operation !== 'clear') {
+              const goal = request.change.goal
+              const admitted = run.command.admit(cause, { kind: 'goal', goalId: goal.id, revision: goal.revision })
+              if (!admitted.admitted) throw new ManagedAgentError()
+              run.goals.push({ operation: admitted.operationId, id: goal.id, revision: goal.revision })
+            }
+            expectedGoalChange = request
+            let receipt: GoalMutationReceipt
+            try { receipt = commit() } finally { expectedGoalChange = undefined }
+            if (receipt.event.type !== 'goal/change' || JSON.stringify(receipt.event.data) !== JSON.stringify(request.change)) throw new ManagedAgentError()
+            completionWriter.encodedEntry(receipt.event)
+            run.goalMutations.push(receipt); changed()
+            return receipt
+          } catch (error) { fail(); throw error }
+        },
+        deliver(request, publish) {
+          const run = active
+          if (!run) { fail(); return Promise.resolve(Object.freeze({ request, state: 'unresolved' })) }
+          const bytes = JSON.stringify(request.message)
+          const old = run.goalDeliveries.get(request.message.id)
+          if (old) {
+            if (old.request !== request) { fail(); return Promise.resolve(Object.freeze({ request, state: 'unresolved' })) }
+            return old.promise
+          }
+          let work: OwnedGoalDelivery | undefined
+          const promise = Promise.resolve().then(async (): Promise<GoalDeliveryReceipt> => {
+            try {
+              const exact = () => {
+                current(); drain()
+                if (active !== run || poison || disposing || run.abort.signal.aborted || run.command.phase !== 'open'
+                  || options.clock.monotonicNow() >= run.deadlineMono
+              || request.agent !== agent || request.session !== session) throw new ManagedAgentError()
+                const goal = goals?.get(agent)
+                if (!goal || goal.id !== request.ref.id || goal.revision !== request.ref.revision) throw new ManagedAgentError()
+                if (request.kind === 'round') {
+                  const source = request.message.source
+                  if (request.driver !== goalRegistration?.driver || goal.activation !== 'armed' || goal.phase !== 'active'
+                    || source.kind !== 'goal' || source.goalId !== goal.id || source.revision !== goal.revision
+                    || source.round !== goal.roundsStarted + 1) throw new ManagedAgentError()
+                } else {
+                  const call = run.calls.get(request.rootCallId)
+                  if (ctx.agents.currentInitiator() !== agent || !call?.open || !call.reservedId
+                    || String(request.message.source.kind) !== 'tool-goal' || !['complete', 'blocked'].includes(goal.phase)) throw new ManagedAgentError()
+                }
+              }
+              exact()
+              let cause: import('./types.ts').OperationCause
+              if (request.kind === 'round') {
+                const goal = run.goals.findLast(goal => goal.id === request.ref.id && goal.revision === request.ref.revision)
+                if (!goal) throw new ManagedAgentError()
+                cause = { kind: 'operation', operationId: goal.operation }
+              } else {
+                if (!run.turn) throw new ManagedAgentError()
+                cause = { kind: 'tool', sessionId: session.id, turnStartSeq: run.turn.seq,
+                  callId: request.callId, rootCallId: request.rootCallId }
+              }
+              const source = request.message.source
+              const admitted = run.command.admit(cause, { kind: 'delivery', sessionId: session.id, messageId: request.message.id,
+                ...source.kind === 'goal' ? { round: source.round } : {} })
+              const count = Buffer.byteLength(bytes)
+              if (!admitted.admitted || run.inputs.has(request.message.id) || run.inputBytes + count > 4 * 1024 * 1024
+                || run.goalDeliveries.size >= 2048) throw new ManagedAgentError()
+              const input: Input = { operation: admitted.operationId, messageId: request.message.id, bytes }
+              work = { request, input, promise, entered: false }
+              run.inputBytes += count; run.inputs.set(input.messageId, input); run.goalDeliveries.set(input.messageId, work)
+              if (!await journal.flush()) throw new ManagedAgentError()
+              exact()
+              work.entered = true
+              publish(request.message)
+              exact()
+              return Object.freeze({ request, state: 'accepted' })
+            } catch {
+              if (run.abort.signal.aborted && !poison && !work?.entered && active === run) {
+                try {
+                  current()
+                  if (work?.input.inserted || work?.input.committed || work?.input.claimed !== undefined) throw new ManagedAgentError()
+                  return Object.freeze({ request, state: 'not-started' })
+                } catch (_authorityUnavailable) { /* Current ownership cannot certify the unstarted reservation. */ }
+              }
+              fail(); return Object.freeze({ request, state: 'unresolved' })
+            }
+            finally { changed() }
+          })
+          return promise
+        },
+      }
+      if (goals) {
+        goalRegistration = goals.attachAdmission(agent, goalAdmission)
+        listeners.push(() => goalRegistration?.dispose())
+        await goalRegistration.driver.join()
+        current()
       }
       function retain(work: OwnedJob, receipt: CompletionReceipt) {
         if (work.receipt) return work.receipt
@@ -476,6 +615,11 @@ export async function attachManagedAgentRoot(
         if (subject !== session) return
         if (event.type === 'managed-command/record') lastManaged = event
         try {
+          if (event.type === 'goal/change' && active) {
+            if (!expectedGoalChange || JSON.stringify(event.data) !== JSON.stringify(expectedGoalChange.change)) {
+              throw new ManagedAgentError()
+            }
+          }
           if (event.type === 'agent/inbox/spliced') {
             const queue = inbox[event.data.target], removed = queue.splice(event.data.start, event.data.removedCount ?? 0,
               ...event.data.inserted.map(message => message.id))
@@ -545,7 +689,7 @@ export async function attachManagedAgentRoot(
           // Re-enter only when the owned job set changes after a joined driver;
           // every pass awaits concrete work/notice promises, never idle polling.
           let joinedCount = -1
-          while (joinedCount !== run.jobs.size) {
+          while (true) {
             await agent.whenIdle(); drain()
             const admitted = [...run.jobs]; joinedCount = admitted.length
             await Promise.all(admitted.map(job => job.joined))
@@ -555,7 +699,21 @@ export async function attachManagedAgentRoot(
               if (!job.notStarted && completed !== job.receipt) throw new ManagedAgentError()
             }))
             await agent.whenIdle(); drain()
+            if (goalRegistration) {
+              await goalRegistration.driver.join(); drain()
+              await Promise.all([...run.goalDeliveries.values()].map(work => work.promise))
+              await agent.whenIdle(); drain()
+              if (poison) throw new ManagedAgentError()
+              const wake = nextChange()
+              if (goals?.get(agent)?.activation === 'armed' || !goalRegistration.driver.settled()) {
+                await wake
+                continue
+              }
+            }
+            if (joinedCount === run.jobs.size) break
           }
+          goalRegistration?.driver.close()
+          await goalRegistration?.driver.join()
           await run.cancel
           while (guards.size) await new Promise<void>((resolve) => { notifyGuards = resolve })
           notifyGuards = undefined
@@ -593,11 +751,36 @@ export async function attachManagedAgentRoot(
             else if (job.outcome.status === 'killed') result = 'stopped'
             if (!run.command.settle(job.operation, result) || !run.command.settle(job.delivery, 'done')) throw new ManagedAgentError()
           }
+          for (const mutation of run.goalMutations) await ack(mutation.event)
+          for (const work of run.goalDeliveries.values()) {
+            const receipt = await work.promise
+            const input = work.input
+            if (receipt.state === 'not-started') {
+              if (work.entered || input.inserted || input.committed || input.claimed !== undefined
+                || !run.command.settle(input.operation, 'not-started')) throw new ManagedAgentError()
+              continue
+            }
+            if (receipt.state !== 'accepted' || !work.entered) throw new ManagedAgentError()
+            if (input.canceled) await ack(input.canceled)
+            else {
+              const turn = input.claimed === undefined ? undefined : run.turns.get(input.claimed)
+              if (!input.committed || !turn?.ended) throw new ManagedAgentError()
+              await ack(input.committed)
+            }
+            if (!run.command.settle(input.operation, input.canceled ? 'stopped' : 'done')) throw new ManagedAgentError()
+          }
+          for (const goal of run.goals) {
+            if (!run.command.settle(goal.operation, run.abort.signal.aborted ? 'stopped' : 'done')) throw new ManagedAgentError()
+          }
+          current(); emptyInbox(); drain()
+          if (poison || (goalRegistration && !goalRegistration.driver.settled())) throw new ManagedAgentError()
           // No await between the final joined state check and selecting the cut.
           run.command.settle(run.command.promptOperationId, run.outcome)
         } catch {
           fail()
           await run.cancel
+          await goalRegistration?.driver.join()
+          await Promise.all([...run.goalDeliveries.values()].map(work => work.promise))
           await Promise.all([...run.jobs].map(async (job) => {
             await job.joined
             await job.publishing; await job.collection; await job.request.completion.receipt
@@ -627,6 +810,7 @@ export async function attachManagedAgentRoot(
             const opened = await agent.runMaintenance<{ opened: true } | { opened: false; code: OpenRefusal }>((maintenanceSignal) => {
               maintenanceSignal.throwIfAborted(); current(); emptyInbox()
               if (poison || disposing || guards.size || queue.length) throw new ManagedAgentError()
+              goalRegistration?.driver.begin()
               const abort = new AbortController()
               const result = root.open(request, abort)
               if (!result.opened) return Promise.resolve(result)
@@ -636,7 +820,7 @@ export async function attachManagedAgentRoot(
                 started: false, ended: false, turns: new Map(),
                 inputs: new Map([[message.id, { operation: result.command.promptOperationId,
                   messageId: message.id, bytes: messageBytes }]]),
-                inputBytes: Buffer.byteLength(messageBytes), calls: new Map(), jobs: new Set(), callCount: 0, outcome: 'failed' }
+                inputBytes: Buffer.byteLength(messageBytes), calls: new Map(), jobs: new Set(), goals: [], goalMutations: [], goalDeliveries: new Map(), callCount: 0, outcome: 'failed' }
               active = run
               abort.signal.addEventListener('abort', cancelOwned, { once: true })
               try { agent.followup(message) } catch { fail() }

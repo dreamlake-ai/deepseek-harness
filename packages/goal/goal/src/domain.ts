@@ -101,6 +101,7 @@ export type GoalErrorCode =
   | 'GOAL_INVALID_EDIT'
   | 'GOAL_INVALID_TRANSITION'
   | 'GOAL_STATE_CORRUPT'
+  | 'GOAL_ADMISSION_UNAVAILABLE'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
@@ -114,4 +115,85 @@ declare module '@deepseek-ai/cordis' {
      */
     'goal/changed'(this: import('@deepseek-ai/dsh-scope').Scoped<Agent>, payload: { agent: Agent; change: GoalChanged }): void
   }
+}
+
+/** Exact scheduler owned by one live Agent; close never substitutes for join. */
+export interface GoalDriver {
+  /** Reopen the scheduler fence for a new idle managed attachment. */
+  begin(): void
+  /** Return a joined disarmed scheduler to ordinary operation. */
+  release(): void
+  /** Synchronously stop admission and disarm before asynchronous cleanup. */
+  close(): void
+  /** Join the actual scheduling task and retained round disposal. */
+  join(): Promise<void>
+  /** Whether no scheduler task or round remains; activation is checked separately. */
+  settled(): boolean
+}
+
+/** Immutable goal mutation presented before its synchronous Session append. */
+export interface GoalMutationRequest {
+  readonly agent: Agent
+  readonly session: import('@deepseek-ai/dsh-session').Session
+  readonly previous?: GoalView
+  readonly change: GoalChangeMeta
+  readonly activation: import('./types.ts').GoalActivation
+  readonly driver?: GoalDriver
+  readonly toolCall?: GoalToolCall
+}
+
+/** Exact committed event returned by the single mutation callback. */
+export interface GoalMutationReceipt {
+  readonly event: Extract<import('@deepseek-ai/dsh-session').SessionEvent, { type: 'goal/change' }>
+}
+
+/** Complete message reserved before round or tool-context publication. */
+export type GoalDeliveryRequest = {
+  readonly agent: Agent
+  readonly session: import('@deepseek-ai/dsh-session').Session
+  readonly ref: GoalRef
+  readonly message: import('@deepseek-ai/dsh-session').UserMessage
+} & (
+  | { readonly kind: 'round'; readonly driver: GoalDriver }
+  | { readonly kind: 'context'; readonly callId: import('@deepseek-ai/dsh-llm').ToolCallId; readonly rootCallId: import('@deepseek-ai/dsh-llm').ToolCallId }
+)
+
+/** Retained publication decision; accepted does not mean the input is durable. */
+export interface GoalDeliveryReceipt {
+  readonly request: GoalDeliveryRequest
+  readonly state: 'accepted' | 'not-started' | 'unresolved'
+}
+
+/** Exact-owner admission and accounting for goal mutations and deliveries. */
+export interface GoalAdmission {
+  /** Invoke commit synchronously once or refuse; a post-commit error may have effects. */
+  mutate(request: GoalMutationRequest, commit: () => GoalMutationReceipt): GoalMutationReceipt
+  /** Capture an activation/scheduler change without appending inside publication. */
+  changed(): void
+  /** Admit the immutable message before publishing once; retain unknown outcomes. */
+  deliver(request: GoalDeliveryRequest, publish: (message: import('@deepseek-ai/dsh-session').UserMessage) => void): Promise<GoalDeliveryReceipt>
+}
+
+/** Owned admission attachment; dispose only after the driver and command join. */
+export interface GoalAdmissionRegistration {
+  readonly driver: GoalDriver
+  /** Reject replacement of either exact registration. */
+  assertCurrent(): void
+  dispose(): void
+}
+
+/** Driver-owned synchronous mutation scope and its registration lifetime. */
+export interface GoalDriverRegistration {
+  /** Execute a restrictive driver mutation with exact scheduler identity. */
+  mutate<T>(invoke: () => T): T
+  /** Notify joined-task progress; no persistence effects are performed here. */
+  changed(): void
+  /** Retire only after the scheduler has closed and joined. */
+  dispose(): void
+}
+
+/** Exact root tool-call attribution captured synchronously by the goal tool. */
+export interface GoalToolCall {
+  readonly callId: import('@deepseek-ai/dsh-llm').ToolCallId
+  readonly rootCallId: import('@deepseek-ai/dsh-llm').ToolCallId
 }

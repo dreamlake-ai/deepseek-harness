@@ -2638,6 +2638,30 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Goal service (`ctx.goals`) backed exclusively by the owning session log.',
     methods: [
       {
+        signature: 'fromTool<T>(agent: Agent, call: GoalToolCall, invoke: () => T): T',
+        description: 'Attribute synchronous mutations to the exact initiating tool.',
+        parameters: [{ name: 'agent', description: 'exact live owner.' }, { name: 'call', description: 'retained tool and root call IDs.' }, { name: 'invoke', description: 'synchronous goal mutation.' }],
+        returns: 'the unmodified mutation result.',
+      },
+      {
+        signature: 'attachDriver(agent: Agent, driver: GoalDriver): GoalDriverRegistration',
+        description: 'Register the exact scheduler; the owner must close and join before disposal.',
+        parameters: [{ name: 'agent', description: 'exact live owner.' }, { name: 'driver', description: 'scheduler implementation.' }],
+        returns: 'owned synchronous mutation scope and disposer.',
+      },
+      {
+        signature: 'attachAdmission(agent: Agent, admission: GoalAdmission): GoalAdmissionRegistration',
+        description: 'Bind one managed owner to the current scheduler without adopting armed work.',
+        parameters: [{ name: 'agent', description: 'exact live owner.' }, { name: 'admission', description: 'synchronous mutation and joined delivery accounting.' }],
+        returns: 'retained scheduler and attachment disposer.',
+      },
+      {
+        signature: 'deliver(agent: Agent, input: GoalDeliveryRequest, publish: (message: UserMessage) => void): Promise<GoalDeliveryReceipt>',
+        description: 'Publish a pre-created round or deferred tool context through current admission.',
+        parameters: [{ name: 'agent', description: 'exact live owner.' }, { name: 'input', description: 'complete message and exact revision/cause.' }, { name: 'publish', description: 'synchronous one-shot input submission.' }],
+        returns: 'publication decision; durability is accounted separately.',
+      },
+      {
         signature: '@Remote(\'get\') get(agent: Agent): GoalView | undefined',
         description: 'Read the current goal for one exact live agent.',
         parameters: [{ name: 'agent', description: 'owning live agent.' }],
@@ -9946,6 +9970,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface GoalActivationChanged {\n    readonly sessionId: SessionId;\n    readonly goal?: {\n        readonly id: GoalId;\n        readonly revision: number;\n        readonly activation: GoalActivation;\n    };\n}',
   },
   {
+    name: 'GoalAdmission',
+    declaration: 'export interface GoalAdmission {\n    mutate(request: GoalMutationRequest, commit: () => GoalMutationReceipt): GoalMutationReceipt;\n    changed(): void;\n    deliver(request: GoalDeliveryRequest, publish: (message: import(\'@deepseek-ai/dsh-session\').UserMessage) => void): Promise<GoalDeliveryReceipt>;\n}',
+  },
+  {
+    name: 'GoalAdmissionRegistration',
+    declaration: 'export interface GoalAdmissionRegistration {\n    readonly driver: GoalDriver;\n    assertCurrent(): void;\n    dispose(): void;\n}',
+  },
+  {
     name: 'GoalBlockReason',
     declaration: 'export interface GoalBlockReason {\n    readonly code: string;\n    readonly message: string;\n}',
   },
@@ -9954,8 +9986,40 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface GoalChanged {\n    readonly operation: GoalOperation;\n    readonly ref: GoalRef;\n    readonly goal?: GoalView;\n}',
   },
   {
+    name: 'GoalChangeMeta',
+    declaration: 'export type GoalChangeMeta = GoalSnapshotChangeMeta | GoalClearChangeMeta;',
+  },
+  {
+    name: 'GoalClearChangeMeta',
+    declaration: 'export interface GoalClearChangeMeta {\n    readonly kind: \'goal/change\';\n    readonly version: 1;\n    readonly operation: \'clear\';\n    readonly cleared: GoalRef;\n    readonly clearedAt: number;\n}',
+  },
+  {
+    name: 'GoalDeliveryReceipt',
+    declaration: 'export interface GoalDeliveryReceipt {\n    readonly request: GoalDeliveryRequest;\n    readonly state: \'accepted\' | \'not-started\' | \'unresolved\';\n}',
+  },
+  {
+    name: 'GoalDeliveryRequest',
+    declaration: 'export type GoalDeliveryRequest = {\n    readonly agent: Agent;\n    readonly session: import(\'@deepseek-ai/dsh-session\').Session;\n    readonly ref: GoalRef;\n    readonly message: import(\'@deepseek-ai/dsh-session\').UserMessage;\n} & ({\n    readonly kind: \'round\';\n    readonly driver: GoalDriver;\n} | {\n    readonly kind: \'context\';\n    readonly callId: import(\'@deepseek-ai/dsh-llm\').ToolCallId;\n    readonly rootCallId: import(\'@deepseek-ai/dsh-llm\').ToolCallId;\n});',
+  },
+  {
+    name: 'GoalDriver',
+    declaration: 'export interface GoalDriver {\n    begin(): void;\n    release(): void;\n    close(): void;\n    join(): Promise<void>;\n    settled(): boolean;\n}',
+  },
+  {
+    name: 'GoalDriverRegistration',
+    declaration: 'export interface GoalDriverRegistration {\n    mutate<T>(invoke: () => T): T;\n    changed(): void;\n    dispose(): void;\n}',
+  },
+  {
     name: 'GoalId',
     declaration: 'export type GoalId = Branded<\'GoalId\'>;',
+  },
+  {
+    name: 'GoalMutationReceipt',
+    declaration: 'export interface GoalMutationReceipt {\n    readonly event: Extract<import(\'@deepseek-ai/dsh-session\').SessionEvent, {\n        type: \'goal/change\';\n    }>;\n}',
+  },
+  {
+    name: 'GoalMutationRequest',
+    declaration: 'export interface GoalMutationRequest {\n    readonly agent: Agent;\n    readonly session: import(\'@deepseek-ai/dsh-session\').Session;\n    readonly previous?: GoalView;\n    readonly change: GoalChangeMeta;\n    readonly activation: import(\'./types.ts\').GoalActivation;\n    readonly driver?: GoalDriver;\n    readonly toolCall?: GoalToolCall;\n}',
   },
   {
     name: 'GoalOperation',
@@ -9972,6 +10036,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'GoalSnapshot',
     declaration: 'export interface GoalSnapshot extends GoalRef {\n    readonly objective: string;\n    readonly phase: GoalPhase;\n    readonly blockedReason?: GoalBlockReason;\n    readonly maxGoalRounds: number;\n}',
+  },
+  {
+    name: 'GoalSnapshotChangeMeta',
+    declaration: 'export interface GoalSnapshotChangeMeta {\n    readonly kind: \'goal/change\';\n    readonly version: 1;\n    readonly operation: Exclude<GoalOperation, \'clear\'>;\n    readonly goal: GoalSnapshot;\n    readonly roundsStarted: number;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n}',
+  },
+  {
+    name: 'GoalToolCall',
+    declaration: 'export interface GoalToolCall {\n    readonly callId: import(\'@deepseek-ai/dsh-llm\').ToolCallId;\n    readonly rootCallId: import(\'@deepseek-ai/dsh-llm\').ToolCallId;\n}',
   },
   {
     name: 'GoalView',

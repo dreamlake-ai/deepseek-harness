@@ -310,7 +310,7 @@ export type SessionCommandJournalRecovery =
   | { readonly status: 'ready'; readonly prior: Exclude<PriorCommandState, { state: 'unresolved' }>; readonly journal: CommandJournal }
   | { readonly status: 'unresolved'; readonly prior: Extract<PriorCommandState, { state: 'unresolved' }> }
 
-/** Trusted in-process authority for one root Agent, admitted jobs and preissued completion inputs. */
+/** Trusted in-process authority for one root Agent, admitted jobs, goals and exact completion inputs. */
 export interface ManagedAgentOptions {
   readonly clock: CommandClock
   readonly authority: PermitAuthority
@@ -328,7 +328,7 @@ export interface ManagedAgentHandle {
     | { readonly opened: false; readonly code: OpenRefusal }>
   /** Supply one exact external permit decision; never creates or renews a permit. */
   answerPermit(answer: PermitAnswer): boolean
-  /** Stop one exact command and join its driver, admitted jobs, completion inputs and accounting. */
+  /** Stop one exact command and join Agent/goal drivers, admitted jobs, exact inputs and accounting. */
   stop(request: StopCommandRequest): Promise<{ readonly state: StopState; readonly result?: CommandResult }>
   /** Read current in-process state under the host authority fence. */
   observe(): { readonly poisoned: boolean; readonly disposed: boolean; readonly phase?: CommandPhase; readonly ref?: CommandRef }

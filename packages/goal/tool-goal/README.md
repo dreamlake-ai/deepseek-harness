@@ -102,6 +102,8 @@ The tools are the model-facing half of the goal surface; read these pages for th
 
 -----
 
+Goal mutations carry their exact executing call and root-call IDs through a synchronous domain scope. In a managed goal round, completion or blocking reserves the immutable wrap-up message before `deferContext`; the owning command waits for its actual Session publication and durability acknowledgement. Refused or uncertain publication does not substitute a new message ID or silently omit the wrap-up. Ordinary direct-human and consecutive-round authority rules remain unchanged.
+
 <a id="model-experience"></a>
 ## Model Experience
 

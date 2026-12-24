@@ -886,3 +886,89 @@ describe('goal replay validation', () => {
     })
   })
 })
+
+it('requires an exact driver and closes retained mutation callbacks before they can append', async () => {
+  const { ctx, agent, session } = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  let retained: (() => import('@deepseek-ai/dsh-goal').GoalMutationReceipt) | undefined
+  const admission: import('@deepseek-ai/dsh-goal').GoalAdmission = {
+    changed() {},
+    mutate(_request, commit) { retained = commit; throw new GoalError('generated refusal', 'GOAL_ADMISSION_UNAVAILABLE') },
+    deliver: request => Promise.resolve({ request, state: 'unresolved' }),
+  }
+  expect(() => ctx.goals.attachAdmission(agent, admission)).toThrowError(expect.objectContaining({ code: 'GOAL_ADMISSION_UNAVAILABLE' }))
+  const driver = { begin() {}, release() {}, close() {}, join: () => Promise.resolve(), settled: () => true }
+  const registration = ctx.goals.attachDriver(agent, driver)
+  const attached = ctx.goals.attachAdmission(agent, admission)
+  expect(() => ctx.goals.create(agent, { objective: 'must not append' })).toThrowError(expect.objectContaining({ code: 'GOAL_ADMISSION_UNAVAILABLE' }))
+  expect(() => retained!()).toThrowError(expect.objectContaining({ code: 'GOAL_ADMISSION_UNAVAILABLE' }))
+  expect(session.snapshotEvents().filter(event => event.type === 'goal/change')).toEqual([])
+  registration.dispose()
+  expect(() => attached.assertCurrent()).toThrowError(expect.objectContaining({ code: 'GOAL_ADMISSION_UNAVAILABLE' }))
+  attached.dispose()
+})
+it('a duplicated synchronous mutation starter cannot commit a second revision', async () => {
+  const { ctx, agent, session } = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  const registration = ctx.goals.attachDriver(agent, {
+    begin() {}, release() {}, close() {}, join: () => Promise.resolve(), settled: () => true,
+  })
+  const attached = ctx.goals.attachAdmission(agent, {
+    changed() {},
+    mutate(_request, commit) { commit(); return commit() },
+    deliver: request => Promise.resolve({ request, state: 'unresolved' }),
+  })
+  expect(() => ctx.goals.create(agent, { objective: 'one possible commit' })).toThrowError(expect.objectContaining({ code: 'GOAL_ADMISSION_UNAVAILABLE' }))
+  expect(session.snapshotEvents().filter(event => event.type === 'goal/change')).toHaveLength(1)
+  expect(ctx.goals.get(agent)).toMatchObject({ revision: 1 })
+  attached.dispose(); registration.dispose()
+})
+it('tool mutation attribution is restored immediately after an asynchronous callback returns', async () => {
+  const { ctx, agent } = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  const requests: import('@deepseek-ai/dsh-goal').GoalMutationRequest[] = []
+  const registration = ctx.goals.attachDriver(agent, {
+    begin() {}, release() {}, close() {}, join: () => Promise.resolve(), settled: () => true,
+  })
+  const attached = ctx.goals.attachAdmission(agent, {
+    changed() {}, mutate(request, commit) { requests.push(request); return commit() },
+    deliver: request => Promise.resolve({ request, state: 'unresolved' }),
+  })
+  const call = { callId: brandString<import('@deepseek-ai/dsh-llm').ToolCallId>('one'), rootCallId: brandString<import('@deepseek-ai/dsh-llm').ToolCallId>('one') }
+  const pending = ctx.goals.fromTool(agent, call, async () => { await Promise.resolve(); return ctx.goals.create(agent, { objective: 'late' }) })
+  await pending
+  expect(requests[0]?.toolCall).toBeUndefined()
+  attached.dispose(); registration.dispose()
+})
+it('repeated disposed owner registrations do not retain admission or driver identity', async () => {
+  const { ctx, agent } = await harness(); onTestFinished(() => ctx.fiber.dispose())
+  for (let i = 0; i < 20; i++) {
+    const registration = ctx.goals.attachDriver(agent, {
+      begin() {}, release() {}, close() {}, join: () => Promise.resolve(), settled: () => true,
+    })
+    const attached = ctx.goals.attachAdmission(agent, { changed() {}, mutate: (_request, commit) => commit(),
+      deliver: request => Promise.resolve({ request, state: 'unresolved' }) })
+    attached.assertCurrent(); attached.dispose(); registration.dispose()
+  }
+})
+
+it('a synchronous tool mutation scope cannot attribute another live Agent', async () => {
+  const { ctx, agent } = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  const other = await stubAgent('other-goal-owner', undefined, ctx)
+  await registerTestAgent(ctx, other.agent)
+  const requests: import('@deepseek-ai/dsh-goal').GoalMutationRequest[] = []
+  const registration = ctx.goals.attachDriver(other.agent, {
+    begin() {}, release() {}, close() {}, join: () => Promise.resolve(), settled: () => true,
+  })
+  const attached = ctx.goals.attachAdmission(other.agent, {
+    changed() {}, mutate(request, commit) { requests.push(request); return commit() },
+    deliver: request => Promise.resolve({ request, state: 'unresolved' }),
+  })
+  const call = { callId: brandString<import('@deepseek-ai/dsh-llm').ToolCallId>('one'),
+    rootCallId: brandString<import('@deepseek-ai/dsh-llm').ToolCallId>('one') }
+  ctx.goals.fromTool(agent, call, () => ctx.goals.create(other.agent, { objective: 'other owner' }))
+  expect(requests).toHaveLength(1)
+  expect(requests[0]?.toolCall).toBeUndefined()
+  attached.dispose(); registration.dispose()
+})

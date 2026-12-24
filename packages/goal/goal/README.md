@@ -130,6 +130,8 @@ The package-level contract is enough for most consumers; read these when you nee
 
 -----
 
+Managed owners register an exact driver and admission with `attachDriver` and `attachAdmission`. Ordinary mutations remain synchronous. `fromTool` carries the current call IDs only during its synchronous callback; driver mutations use a separate retained registration. Admission may refuse before the goal append, while a failure after commit retains possible effects. `deliver` reserves exact round or deferred-context input before publication; its accepted receipt is not a durability acknowledgement. Replacing the owner or driver invalidates admission. Dispose an attachment only after its scheduler and publications join.
+
 <a id="model-experience"></a>
 ## Model Experience
 

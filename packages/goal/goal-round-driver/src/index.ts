@@ -7,7 +7,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { FiberState } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
-import type { GoalMessageSource, GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
+import { GoalError } from '@deepseek-ai/dsh-goal'
+import type { GoalDriver, GoalDriverRegistration, GoalMessageSource, GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, UserMessage } from '@deepseek-ai/dsh-session'
@@ -44,6 +45,10 @@ interface DriverState {
   requested: boolean
   run: Promise<void> | undefined
   stopping: boolean
+  managed: boolean
+  closed: boolean
+  driver: GoalDriver
+  registration: GoalDriverRegistration
 }
 
 /** Whether a source identifies an automatic, positive-numbered goal round. */
@@ -83,6 +88,34 @@ export function apply(ctx: Context): void {
   function stateFor(agent: Agent): DriverState {
     const existing = states.get(agent)
     if (existing !== undefined) return existing
+    const driver: GoalDriver = {
+      begin() {
+        if (state.stopping || state.attempt || currentGoal(state)?.activation === 'armed') throw new GoalError('Goal scheduler is not available', 'GOAL_ADMISSION_UNAVAILABLE')
+        state.managed = true; state.closed = false
+      },
+      release() {
+        if (!driver.settled() || currentGoal(state)?.activation === 'armed') throw new GoalError('Goal scheduler has not joined', 'GOAL_ADMISSION_UNAVAILABLE')
+        state.managed = false; state.closed = false
+      },
+      close() {
+        state.closed = true; state.requested = false
+        if (state.attempt) { state.attempt.stale = true; state.attempt.cancelled = true }
+        disarm(state)
+        state.registration.changed()
+      },
+      async join() {
+        // Stop cleanup happens outside Session publication and retains the real task join.
+        await Promise.resolve()
+        if (state.closed && state.attempt) {
+          agent.cancel({ kind: 'parent' })
+          await agent.whenIdle()
+        }
+        while (state.run) await state.run
+        if (state.closed) state.attempt = undefined
+      },
+      settled() { return !state.run && !state.requested && !state.attempt },
+    }
+    const registration = ctx.goals.attachDriver(agent, driver)
     const state: DriverState = {
       agent,
       attempt: undefined,
@@ -90,7 +123,7 @@ export function apply(ctx: Context): void {
       needsCheckpoint: false,
       requested: false,
       run: undefined,
-      stopping: false,
+      stopping: false, managed: false, closed: false, driver, registration,
     }
     states.set(agent, state)
     return state
@@ -110,7 +143,7 @@ export function apply(ctx: Context): void {
   /** Whether this exact lifecycle is quiescent with no competing prompt. */
   function readyToDrive(state: DriverState): boolean {
     return ctx.fiber.state === FiberState.ACTIVE
-      && !state.stopping
+      && !state.stopping && !state.closed
       && ctx.agents.get(state.agent.id) === state.agent
       && state.agent.status === 'idle'
       && !state.competingQueued
@@ -176,14 +209,16 @@ export function apply(ctx: Context): void {
     // proves this goal view is still current.
     const subagents = ctx.get('subagents')
     if (subagents !== undefined) {
-      await Promise.race([subagents.waitForTreeWork(agent), unloading.promise])
+      const joined = subagents.waitForTreeWork(agent)
+      if (state.managed) await joined
+      else await Promise.race([joined, unloading.promise])
       if (!readyAfterCheckpoint(state)) return
     }
     if (goal.roundsStarted >= goal.maxGoalRounds) {
-      ctx.goals.block(agent, goalRef(goal), {
+      state.registration.mutate(() => ctx.goals.block(agent, goalRef(goal), {
         code: 'round-limit',
         message: `Goal reached its configured limit of ${goal.maxGoalRounds} rounds.`,
-      })
+      }))
       return
     }
 
@@ -205,17 +240,27 @@ export function apply(ctx: Context): void {
     }
     state.attempt = reservation
     try {
-      agent.followup(message)
+      const receipt = await ctx.goals.deliver(agent, { kind: 'round', agent, session: agent.session,
+        ref: goalRef(goal), driver: state.driver, message }, (captured) => {
+        const latest = currentGoal(state)
+        if (!readyAfterCheckpoint(state) || !drivable(latest) || latest.id !== goal.id
+          || latest.revision !== goal.revision || latest.roundsStarted + 1 !== round || state.attempt !== reservation) {
+          throw new GoalError('Goal reservation changed before publication', 'GOAL_ADMISSION_UNAVAILABLE')
+        }
+        agent.followup(captured)
+      })
+      if (receipt.state === 'not-started') { state.attempt = undefined; disarm(state); return }
+      if (receipt.state !== 'accepted') throw new GoalError('Goal delivery is unresolved', 'GOAL_ADMISSION_UNAVAILABLE')
     } catch (error: unknown) {
       state.attempt = undefined
       ctx.logger.warn(`goal-round-driver: could not queue round ${round} for agent "${agent.id}": ${renderThrown(error)}`)
       const latest = currentGoal(state)
       if (latest !== undefined && latest.id === goal.id && latest.revision === goal.revision
         && latest.phase === 'active' && latest.activation === 'armed') {
-        ctx.goals.block(agent, goalRef(latest), {
+        state.registration.mutate(() => ctx.goals.block(agent, goalRef(latest), {
           code: 'queue-failed',
           message: `Could not queue goal round ${round}: ${renderThrown(error)}`,
-        })
+        }))
       }
     }
   }
@@ -223,13 +268,13 @@ export function apply(ctx: Context): void {
   /** Coalesce triggers onto one agent-local serialized driver. */
   function requestDrive(state: DriverState): void {
     /* v8 ignore next -- teardown may race a final trigger after synchronously closing the step fence */
-    if (state.stopping) return
+    if (state.stopping || state.closed) return
     state.requested = true
     if (state.run !== undefined) return
     let run: Promise<void>
     try {
       run = ctx.agents.withoutInitiator(async () => {
-        while (state.requested && !state.stopping) {
+        while (state.requested && !state.stopping && !state.closed) {
           state.requested = false
           try {
             await drive(state)
@@ -245,9 +290,11 @@ export function apply(ctx: Context): void {
       return
     }
     state.run = run
+    state.registration.changed()
     const retire = (): void => {
       state.run = undefined
-      if (state.requested && !state.stopping) requestDrive(state)
+      if (state.requested && !state.stopping && !state.closed) requestDrive(state)
+      state.registration.changed()
     }
     void run.then(retire, (error: unknown) => {
       ctx.logger.warn(`goal-round-driver: driver task rejected for agent "${state.agent.id}": ${renderThrown(error)}`)
@@ -264,7 +311,7 @@ export function apply(ctx: Context): void {
       disarm(state)
     })
 
-    ctx.on('agent/disposed', ({ agent }) => { states.delete(agent) })
+    ctx.on('agent/disposed', ({ agent }) => { states.get(agent)?.registration.dispose(); states.delete(agent) })
     ctx.on('agent/created', ({ agent }) => {
       const state = stateFor(agent)
       state.attempt = undefined
@@ -290,7 +337,7 @@ export function apply(ctx: Context): void {
           state.attempt = undefined
           try {
             if (attempt.phase === 'queued') agent.inbox.remove(attempt.messageId)
-            if (pause) ctx.goals.pause(agent, goalRef(goal))
+            if (pause) state.registration.mutate(() => ctx.goals.pause(agent, goalRef(goal)))
           } catch (error: unknown) {
             ctx.logger.warn(`goal-round-driver: could not settle cancelled goal round for agent "${agent.id}": ${renderThrown(error)}`)
             disarm(state)
@@ -377,7 +424,7 @@ export function apply(ctx: Context): void {
       const attempt = state.attempt
       const goal = currentGoal(state)
       return ctx.fiber.state === FiberState.ACTIVE
-        && !state.stopping && attempt !== undefined && attempt.phase === 'claimed'
+        && !state.stopping && !state.closed && attempt !== undefined && attempt.phase === 'claimed'
       && !attempt.stale && sameQueued(content, source, attempt)
       && goal !== undefined && goal.id === source.goalId && goal.revision === source.revision
       && goal.phase === 'active' && goal.activation === 'armed'
@@ -428,10 +475,10 @@ export function apply(ctx: Context): void {
         const goal = currentGoal(state)
         if (goal !== undefined && goal.id === source.goalId && goal.revision === source.revision
           && goal.phase === 'active' && goal.activation === 'armed') {
-          ctx.goals.block(agent, goalRef(goal), {
+          state.registration.mutate(() => ctx.goals.block(agent, goalRef(goal), {
             code: 'prompt-rejected',
             message: 'Goal round was rejected before entering its step.',
-          })
+          }))
         }
         return decision
       }
@@ -478,6 +525,7 @@ export function apply(ctx: Context): void {
         if (state.run !== undefined) waits.push(state.run)
       }
       await Promise.allSettled(waits)
+      for (const state of states.values()) state.registration.dispose()
       states.clear()
     }
   }, 'goal-round-driver lifecycle')
