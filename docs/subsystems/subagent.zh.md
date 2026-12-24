@@ -38,6 +38,8 @@ interface SubagentCapabilities {
 ```ts type-equiv
 /** One managed child execution and its result delivery policy. */
 interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 'signal'> {
+  /** Exact execution cause for attached managed admission; omitted for ordinary callers. */
+  readonly toolCall?: SubagentToolCall
   /** Registered backend to use. */
   readonly provider: string
   /** Short task label retained in cataloged child membership. */
@@ -74,6 +76,8 @@ interface SubagentActivation {
    * Teardown failures are reported by dispose() without replacing a captured result.
    */
   readonly result: Promise<SubagentResult>
+  /** Present only for managed admission; joined local writer and selected return evidence. */
+  readonly completion?: Promise<SubagentCompletionReceipt> | undefined
   /** Stop and release only this activation; rejects on teardown failure. */
   dispose(): Promise<void>
 }
@@ -443,6 +447,14 @@ Named provider registry with managed activations, durable discovery, and local c
  * @returns The numeric limit, or undefined when the provider owns depth enforcement.
  */
 resolveMaxDepth(configured?: number | 'provider-managed'): number | undefined
+
+/**
+ * Attach one managed local-child owner to an otherwise idle subagent tree.
+ * @param root - exact live root Agent; existing children cannot be adopted.
+ * @param admission - current authorization and joined child/return accounting.
+ * @returns close, join and disposal of that exact registration.
+ */
+attachAdmission(root: Agent, admission: SubagentAdmission): SubagentAdmissionRegistration
 
 /**
  * Start a local child under its reserved identity.

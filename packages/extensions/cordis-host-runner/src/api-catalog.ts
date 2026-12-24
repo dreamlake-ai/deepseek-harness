@@ -5486,6 +5486,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'The numeric limit, or undefined when the provider owns depth enforcement.',
       },
       {
+        signature: 'attachAdmission(root: Agent, admission: SubagentAdmission): SubagentAdmissionRegistration',
+        description: 'Attach one managed local-child owner to an otherwise idle subagent tree.',
+        parameters: [{ name: 'root', description: 'exact live root Agent; existing children cannot be adopted.' }, { name: 'admission', description: 'current authorization and joined child/return accounting.' }],
+        returns: 'close, join and disposal of that exact registration.',
+      },
+      {
         signature: 'startActivation(spec: SubagentActivationSpec & { readonly childId: SessionId }): Promise<SubagentActivation & { readonly messageId: MessageId }>',
         description: 'Start a local child under its reserved identity.',
         parameters: [{ name: 'spec', description: 'local task, reserved child id, and result recipient.' }],
@@ -13607,11 +13613,31 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentActivation',
-    declaration: 'export interface SubagentActivation {\n    readonly childId: SessionId;\n    readonly name: string;\n    readonly messageId?: MessageId;\n    readonly result: Promise<SubagentResult>;\n    dispose(): Promise<void>;\n}',
+    declaration: 'export interface SubagentActivation {\n    readonly childId: SessionId;\n    readonly name: string;\n    readonly messageId?: MessageId;\n    readonly result: Promise<SubagentResult>;\n    readonly completion?: Promise<SubagentCompletionReceipt> | undefined;\n    dispose(): Promise<void>;\n}',
+  },
+  {
+    name: 'SubagentActivationParticipant',
+    declaration: 'export interface SubagentActivationParticipant {\n    bind(binding: SubagentChildBinding): Promise<void>;\n    prepareReturn(request: SubagentAdmissionRequest, result: SubagentResult, message: UserMessage): Promise<SubagentReturnTicket>;\n    publishReturn(ticket: SubagentReturnTicket, publish: () => void): Promise<void>;\n    complete(receipt: SubagentCompletionReceipt): Promise<void>;\n    fail(receipt: SubagentCompletionReceipt, error: unknown): Promise<void>;\n}',
+  },
+  {
+    name: 'SubagentActivationPermit',
+    declaration: 'export interface SubagentActivationPermit {\n    readonly participant: SubagentActivationParticipant;\n    start<T>(starter: () => T): T;\n}',
   },
   {
     name: 'SubagentActivationSpec',
-    declaration: 'export interface SubagentActivationSpec extends Omit<SubagentStartRequest, \'label\' | \'signal\'> {\n    readonly provider: string;\n    readonly label: string;\n    readonly name?: string;\n    readonly childId?: SessionId;\n    readonly signal: AbortSignal;\n    readonly delivery: \'parent\' | \'caller\';\n}',
+    declaration: 'export interface SubagentActivationSpec extends Omit<SubagentStartRequest, \'label\' | \'signal\'> {\n    readonly toolCall?: SubagentToolCall;\n    readonly provider: string;\n    readonly label: string;\n    readonly name?: string;\n    readonly childId?: SessionId;\n    readonly signal: AbortSignal;\n    readonly delivery: \'parent\' | \'caller\';\n}',
+  },
+  {
+    name: 'SubagentAdmission',
+    declaration: 'export interface SubagentAdmission {\n    assertCurrent(request: SubagentAdmissionRequest): void;\n    prepare(request: SubagentAdmissionRequest): Promise<SubagentActivationPermit>;\n}',
+  },
+  {
+    name: 'SubagentAdmissionRegistration',
+    declaration: 'export interface SubagentAdmissionRegistration {\n    close(): void;\n    join(): Promise<readonly SubagentCompletionReceipt[]>;\n    dispose(): Promise<readonly SubagentCompletionReceipt[]>;\n}',
+  },
+  {
+    name: 'SubagentAdmissionRequest',
+    declaration: 'export interface SubagentAdmissionRequest {\n    readonly root: Agent;\n    readonly parent: Agent;\n    readonly session: Session;\n    readonly provider: SubagentProvider;\n    readonly runId: SubagentRunId;\n    readonly childId: SessionId;\n    readonly initialMessage: UserMessage;\n    readonly delivery: \'parent\';\n    readonly toolCall: SubagentToolCall;\n    readonly signal: AbortSignal;\n}',
   },
   {
     name: 'SubagentCapabilities',
@@ -13624,6 +13650,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SubagentCatalogRow',
     declaration: 'export type SubagentCatalogRow = {\n    readonly id: SessionId;\n    readonly activity: \'running\' | \'inactive\';\n} & KnownSubagentCatalogFields;',
+  },
+  {
+    name: 'SubagentChildBinding',
+    declaration: 'export interface SubagentChildBinding {\n    readonly request: SubagentAdmissionRequest;\n    readonly child: Agent;\n    readonly session: Session;\n    readonly writer: SessionDurableLog;\n}',
+  },
+  {
+    name: 'SubagentCompletionReceipt',
+    declaration: 'export interface SubagentCompletionReceipt {\n    readonly request: SubagentAdmissionRequest;\n    readonly state: \'not-started\' | \'joined\' | \'unresolved\';\n    readonly childAck?: SessionDurableAck;\n    readonly returnTicket?: SubagentReturnTicket;\n    readonly parentAck?: SessionDurableAck;\n}',
   },
   {
     name: 'SubagentDelivery',
@@ -13670,6 +13704,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SubagentResult {\n    readonly output: readonly ContentBlock[];\n    readonly diagnostic?: string;\n    readonly stopReason: SubagentStopReason;\n}',
   },
   {
+    name: 'SubagentReturnTicket',
+    declaration: 'export interface SubagentReturnTicket {\n    readonly request: SubagentAdmissionRequest;\n    readonly message: UserMessage;\n}',
+  },
+  {
     name: 'SubagentRun',
     declaration: 'export interface SubagentRun {\n    readonly id: SessionId;\n    readonly result: Promise<SubagentResult>;\n    dispose(): Promise<void>;\n}',
   },
@@ -13687,7 +13725,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentRuntime',
-    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    @Remote({ name: \'prompt\', resources: { session: request => request.childSessionId } })\n    async prompt(request: /* …truncated — full shape in source */',
+    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    attachAdmission(root: Agent, admission: SubagentAdmission): SubagentAdmissionRegistration;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    @Remote({ name: \' /* …truncated — full shape in source */',
   },
   {
     name: 'SubagentSelectModelReceipt',
@@ -13712,6 +13750,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SubagentStopReasonMap',
     declaration: 'export interface SubagentStopReasonMap {\n    completed: \'completed\';\n    aborted: \'aborted\';\n    error: \'error\';\n    \'max-tokens\': \'max-tokens\';\n    refusal: \'refusal\';\n}',
+  },
+  {
+    name: 'SubagentToolCall',
+    declaration: 'export interface SubagentToolCall {\n    readonly callId: ToolCallId;\n    readonly rootCallId: ToolCallId;\n}',
   },
   {
     name: 'SubprocessCollect',

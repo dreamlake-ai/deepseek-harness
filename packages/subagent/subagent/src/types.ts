@@ -10,6 +10,7 @@
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock, MessageId } from '@deepseek-ai/dsh-llm'
+import type { SubagentCompletionReceipt, SubagentToolCall } from './admission.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
@@ -34,6 +35,8 @@ export function SubagentRunId(id: string): SubagentRunId {
 
 /** One managed child execution and its result delivery policy. */
 export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 'signal'> {
+  /** Exact execution cause for attached managed admission; omitted for ordinary callers. */
+  readonly toolCall?: SubagentToolCall
   /** Registered backend to use. */
   readonly provider: string
   /** Short task label retained in cataloged child membership. */
@@ -68,6 +71,8 @@ export interface SubagentActivation {
    * Teardown failures are reported by dispose() without replacing a captured result.
    */
   readonly result: Promise<SubagentResult>
+  /** Present only for managed admission; joined local writer and selected return evidence. */
+  readonly completion?: Promise<SubagentCompletionReceipt> | undefined
   /** Stop and release only this activation; rejects on teardown failure. */
   dispose(): Promise<void>
 }

@@ -348,6 +348,7 @@ export function apply(ctx: Context, config: Config): void {
           ...args.name === undefined ? {} : { name: args.name },
           ...request,
           signal: exec.signal,
+          toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
           delivery: 'parent',
         })
         return { kind: 'activation' as const, name: started.name }

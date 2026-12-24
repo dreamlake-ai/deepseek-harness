@@ -82,6 +82,8 @@ kind: "package-reference"
 
 -----
 
+委派会将实际执行调用 ID 传给已附加的[托管子代理所有者](../subagent/README.zh.md)。该所有者可在创建前拒绝不支持的子代理路径；工具不会回退到普通激活。工具参数与普通模型可见结果保持不变。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 

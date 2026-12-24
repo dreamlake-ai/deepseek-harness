@@ -82,6 +82,8 @@ A call supplies `provider` and `model` together; `reasoning_effort` requires bot
 
 -----
 
+Delegation forwards the actual execution call IDs to an attached [managed child owner](../subagent/README.md). That owner may refuse unsupported child paths before creation; the tool never falls back to an ordinary activation. Tool arguments and ordinary model-visible results remain unchanged.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

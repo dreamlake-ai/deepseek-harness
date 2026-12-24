@@ -96,6 +96,10 @@ Every `SubagentError` carries one code from the closed `SubagentErrorCode` union
 
 -----
 
+`attachAdmission(root, admission)` opts an empty live tree into joined local-child accounting. Each activation carries its exact tool-call IDs, a preissued residency ID and an immutable initial message. The owner grants one synchronous creation permit, binds the exact child and owning writer before input, and reserves an immutable parent return before disposal. Completion joins the child writer acknowledgement, handle disposal, selected publisher and actual parent inbox acknowledgement. Held callbacks hold ownership; a failed or uncertain effect closes admission and remains unresolved without replacement publication. `completion` is present only on these activation receipts. Registration disposal retains unresolved entries; fully joined entries retire without retaining Agents.
+
+This opt-in path supports fresh local direct-root spawn with parent delivery. Forks, external providers, nested activation, cold continuation, direct control input and caller delivery refuse before their unsupported effects. Ordinary trees retain their existing behavior. The owner must install child model/tool guards during binding and join any additional child work before returning. These local receipts do not enable managed root cuts containing children, provide descendant containment, or qualify an installed runtime.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
