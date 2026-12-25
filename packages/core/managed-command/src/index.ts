@@ -141,18 +141,27 @@ const recordSchema = z.discriminatedUnion('op', [
 ])
 
 const participantFields = {
-  version: z.literal(1), ref: refSchema, operationId,
+  ref: refSchema, operationId,
   runId: idText.transform(value => brandString<import('@deepseek-ai/dsh-subagent').SubagentRunId>(value)),
   rootSessionId: sessionId, parentSessionId: sessionId, childSessionId: sessionId,
   initialMessageId: messageId, callId, rootCallId: callId,
 }
 const endFields = { startSeq: seq, liveFromSeq: seq, throughSeq: seq, entrySha256: z.string().regex(/^[a-f0-9]{64}$/) }
-const participantSchema = z.discriminatedUnion('phase', [
-  z.strictObject({ ...participantFields, phase: z.literal('reserved') }),
-  z.strictObject({ ...participantFields, phase: z.literal('bound'), startSeq: seq }),
-  z.strictObject({ ...participantFields, phase: z.literal('child-ended'), ...endFields }),
-  z.strictObject({ ...participantFields, phase: z.literal('returned'), ...endFields,
-    messageId, parentEventSeq: seq, parentEntrySha256: z.string().regex(/^[a-f0-9]{64}$/) }),
+const hash = z.string().regex(/^[a-f0-9]{64}$/)
+const previousParticipant = z.strictObject({ ...endFields, operationId, runId: participantFields.runId,
+  initialMessageId: messageId, messageId, parentEventSeq: seq, parentEntrySha256: hash, prefixSha256: hash })
+function participantPhases<T extends z.ZodRawShape>(versionFields: T) {
+  const fields = { ...participantFields, ...versionFields }
+  return z.discriminatedUnion('phase', [
+    z.strictObject({ ...fields, phase: z.literal('reserved') }),
+    z.strictObject({ ...fields, phase: z.literal('bound'), startSeq: seq }),
+    z.strictObject({ ...fields, phase: z.literal('child-ended'), ...endFields }),
+    z.strictObject({ ...fields, phase: z.literal('returned'), ...endFields, messageId, parentEventSeq: seq, parentEntrySha256: hash }),
+  ])
+}
+const participantSchema = z.union([
+  participantPhases({ version: z.literal(1) }),
+  participantPhases({ version: z.literal(2), previous: previousParticipant }),
 ])
 
 const openSchema = z.strictObject({ ref: refSchema, deadlineAt: count, messageId })
@@ -213,7 +222,7 @@ export function parseManagedCommandRecord(value: unknown): ManagedCommandRecord 
 /**
  * Parse a required closed direct-child phase.
  * @param value - decoded participant payload.
- * @returns exact version-one data; unknown fields and versions refuse.
+ * @returns exact fresh v1 or linked follow-up v2 data; unknown fields and versions refuse.
  */
 export function parseManagedCommandParticipant(value: unknown): ManagedCommandParticipant {
   return parse(participantSchema, 'participant', value)
@@ -222,7 +231,7 @@ export function parseManagedCommandParticipant(value: unknown): ManagedCommandPa
 /** Apply the same participant transitions to live accounting and recovered records. */
 function advanceParticipant(
   states: Map<OperationId, ManagedCommandParticipant>, record: ManagedCommandParticipant,
-  subject: OperationSubject | undefined, cause: OperationCause | undefined,
+  subject: OperationSubject | undefined, cause: OperationCause | undefined, outstanding: ReadonlyMap<OperationId, OperationSubject>,
 ): boolean {
   const old = states.get(record.operationId)
   if (subject?.kind !== 'activation' || subject.childId !== record.childSessionId
@@ -230,16 +239,29 @@ function advanceParticipant(
   if (record.phase === 'reserved') {
     if (cause?.kind !== 'tool' || cause.sessionId !== record.rootSessionId
       || cause.callId !== record.callId || cause.rootCallId !== record.rootCallId) return false
-    if (old !== undefined || [...states.values()].some(row => row.runId === record.runId
-      || row.childSessionId === record.childSessionId)) return false
+    if (old !== undefined || [...states.values()]
+      .some(row => row.runId === record.runId || row.initialMessageId === record.initialMessageId)) return false
+    const prior = [...states.values()].filter(row => row.childSessionId === record.childSessionId)
+    if (record.version === 1) { if (prior.length !== 0) return false }
+    else {
+      const previous = prior[0]
+      if (prior.length !== 1 || previous?.version !== 1 || previous.phase !== 'returned' || outstanding.has(previous.operationId)
+        || !sameRef(previous.ref, record.ref) || previous.operationId !== record.previous.operationId
+        || previous.runId !== record.previous.runId || previous.initialMessageId !== record.previous.initialMessageId
+        || previous.messageId !== record.previous.messageId || previous.parentEventSeq !== record.previous.parentEventSeq
+        || previous.parentEntrySha256 !== record.previous.parentEntrySha256 || previous.startSeq !== record.previous.startSeq
+        || previous.liveFromSeq !== record.previous.liveFromSeq || previous.throughSeq !== record.previous.throughSeq
+        || previous.entrySha256 !== record.previous.entrySha256) return false
+    }
   } else {
     if (old === undefined || !sameRef(old.ref, record.ref) || old.version !== record.version
       || old.runId !== record.runId || old.rootSessionId !== record.rootSessionId
       || old.parentSessionId !== record.parentSessionId || old.childSessionId !== record.childSessionId
       || old.initialMessageId !== record.initialMessageId || old.callId !== record.callId
         || old.rootCallId !== record.rootCallId) return false
+    if (record.version === 2 && (old.version !== 2 || JSON.stringify(old.previous) !== JSON.stringify(record.previous))) return false
     if (record.phase === 'bound') {
-      if (old.phase !== 'reserved') return false
+      if (old.phase !== 'reserved' || record.version === 2 && record.startSeq !== record.previous.throughSeq + 2) return false
     } else if (record.phase === 'child-ended') {
       if (old.phase !== 'bound' || record.startSeq !== old.startSeq || record.liveFromSeq > record.startSeq
         || record.throughSeq < record.startSeq) return false
@@ -314,7 +336,7 @@ export function createPriorCommandRecovery(): PriorCommandRecovery {
     }
     if ('phase' in record) {
       if (!advanceParticipant(active.participants, record,
-        active.operations.get(record.operationId), active.causes.get(record.operationId))) {
+        active.operations.get(record.operationId), active.causes.get(record.operationId), active.operations)) {
         prior = { state: 'unresolved', ref: active.ref, abandoned: false }
       }
       return { done: prior.state === 'unresolved' }
@@ -596,7 +618,8 @@ export class ManagedCommand {
     if (!this.#accounting() || !sameRef(record.ref, this.ref)) return false
     const parsed = parseManagedCommandParticipant(record)
     const next = new Map(this.#participants)
-    if (!advanceParticipant(next, parsed, this.#operations.get(parsed.operationId), this.#causes.get(parsed.operationId))) return false
+    if (!advanceParticipant(next, parsed, this.#operations.get(parsed.operationId),
+      this.#causes.get(parsed.operationId), this.#operations)) return false
     if (this.#appendRecord(record) === undefined) return false
     this.#participants.set(parsed.operationId, parsed)
     return true

@@ -79,7 +79,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       }
       const message: ContentBlock[] = [{ type: 'text', text: args.message }]
       const targetId = await ctx.subagents.resolveName(sender, args.agent, exec.signal)
-      const messageId = await ctx.subagents.sendMessage(sender, targetId, message, { signal: exec.signal })
+      const messageId = await ctx.subagents.sendMessage(sender, targetId, message, {
+        signal: exec.signal, toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
+      })
       return { messageId }
     },
   })

@@ -8,7 +8,7 @@ import { expect, it } from 'vitest'
 import type { SessionCommandFrame } from '@deepseek-ai/dsh-api-session-controller/types'
 import { withDefaultWeb, webGet, webRequest } from './default-web-process.ts'
 
-it('uses the default Web preset for cold marker recovery, a real child and four commands', async (test) => {
+it('uses the default Web preset for cold marker recovery, two residencies of one real child and four commands', async (test) => {
   let patch = ''
   await withDefaultWeb(test, async (app) => {
     await app.request('roster')
@@ -68,7 +68,14 @@ it('uses the default Web preset for cold marker recovery, a real child and four 
         expect(result).toMatchObject({ kind: 'result', result: { state: 'cut', durable: true } })
         if (result?.result.state !== 'cut') throw new Error('Missing actual durable cut')
         expect(new Set(result.result.cut.turns.map(turn => turn.sessionId)).size).toBe(suffix === 'first' ? 2 : 1)
-        if (suffix === 'first') expect(effects).toContain('activation')
+        if (suffix === 'first') {
+          expect(effects.filter(effect => effect === 'activation')).toHaveLength(2)
+          const turns = result.result.cut.turns.filter(turn => turn.sessionId !== address.sessionId)
+          expect(turns).toHaveLength(2)
+          expect(turns[0]!.sessionId).toBe(turns[1]!.sessionId)
+          expect(turns[1]!.startSeq).toBeGreaterThan(turns[0]!.endSeq)
+          expect(turns[0]!.messageId).not.toBe(turns[1]!.messageId)
+        }
         expect(await next()).toEqual({ type: 'end', streamId: suffix })
         expect(await rpc('commandStatus', address)).toMatchObject({ body: { result: { ok: true, value: { state: 'result', result: { state: 'cut' } } } } })
       }

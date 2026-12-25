@@ -288,17 +288,17 @@ export async function attachManagedAgentRoot(
           if (!scope) throw new ManagedAgentError()
           const run = admissible(scope), turn = scope.turn
           await recovered.acknowledgePrefix()
-          exact(); if (admissible(scope) !== run || scope.turn !== turn) throw new ManagedAgentError()
+          exact(); drain(); if (admissible(scope) !== run || scope.turn !== turn) throw new ManagedAgentError()
           if (!turn?.anchor) throw new ManagedAgentError()
           const permit = await run.command.requestPermit(turn.anchor.operation, effect)
-          exact(); if (!permit.granted || admissible(scope) !== run || scope.turn !== turn) throw new ManagedAgentError()
+          exact(); drain(); if (!permit.granted || admissible(scope) !== run || scope.turn !== turn) throw new ManagedAgentError()
           const guardToken = {}; guards.set(guardToken, scope)
           try {
             install({
               signal: run.abort.signal,
               run<T>(start: () => T): T {
                 if (!guards.has(guardToken)) throw new ManagedAgentError()
-                exact(); if (admissible(scope) !== run || scope.turn !== turn) throw new ManagedAgentError()
+                exact(); drain(); if (admissible(scope) !== run || scope.turn !== turn) throw new ManagedAgentError()
                 const outcome = run.command.dispatch(permit.permit, start)
                 if (!outcome.dispatched) throw new ManagedAgentError()
                 return outcome.value
@@ -741,13 +741,20 @@ export async function attachManagedAgentRoot(
         const factory = recovered.createChildAdmission
         if (!factory) throw new ManagedAgentError()
         const causes = new Map<SubagentAdmissionRequest, Extract<import('./types.ts').OperationCause, { kind: 'tool' }>>()
-        run.childAdmission = factory(run.command, agent, childRuntime, (request) => {
+        run.childAdmission = factory(run.command, agent, childRuntime, (request, newEffect = true) => {
           current(); drain()
           if (active !== run || poison || request.root !== agent || request.parent !== agent || request.session !== session) {
             throw new ManagedAgentError()
           }
           const retained = causes.get(request)
-          if (retained) return retained
+          if (retained) {
+            if (newEffect) {
+              admissible()
+              const call = run.calls.get(request.toolCall.rootCallId)
+              if (!call?.open || !call.reservedId || run.turn?.seq !== retained.turnStartSeq) throw new ManagedAgentError()
+            }
+            return retained
+          }
           admissible()
           const call = run.calls.get(request.toolCall.rootCallId), turn = run.turn
           if (!turn || !call?.open || !call.reservedId || ctx.agents.currentInitiator() !== agent) throw new ManagedAgentError()
@@ -820,6 +827,10 @@ export async function attachManagedAgentRoot(
       }
       if (childRuntime) {
         childRegistration = childRuntime.attachAdmission(agent, {
+          continuation(childId) {
+            current(); drain(); admissible()
+            return active?.childAdmission?.continuation?.(childId)
+          },
           assertCurrent(request) {
             if (!active?.childAdmission) throw new ManagedAgentError()
             active.childAdmission.assertCurrent(request)

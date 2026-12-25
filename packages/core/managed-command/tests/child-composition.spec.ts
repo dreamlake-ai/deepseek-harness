@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import { mountWorkingDirectoryFixture } from '../../../subagent/subagent/tests/working-directory-fixture.ts'
 import { MockAdapter, textResponse, toolCallResponse } from '../../agent-loop/tests/mock-adapter.ts'
 import { ManagedCommandRoot, createSessionCommandJournal, parseOpenCommandRequest, parseStopCommandRequest, recoverEncodedPriorCommand } from '../src/index.ts'
-import type { OperationCause } from '../src/index.ts'
+import type { OperationCause, PermitIdentity } from '../src/index.ts'
 
 function barrier() { const b = Promise.withResolvers<undefined>(); return { ...b, resolve: () => { b.resolve(undefined) } } }
 const clock = { wallNow: Date.now, monotonicNow: () => performance.now(), schedule: (ms: number, fn: () => void) => {
@@ -25,7 +25,7 @@ const clock = { wallNow: Date.now, monotonicNow: () => performance.now(), schedu
 } }
 
 /** Real Agent/tool/H1 child and JSONL writers; no general controller or child producer mounting. */
-async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: string, childCount = 1) {
+async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: string, childCount = 1, followups = 0) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-participant-')), ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(Jsonl, { root: directory, compression })
@@ -56,7 +56,11 @@ async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: stri
   if (recovered.status !== 'ready' || recovered.createChildAdmission === undefined) throw new Error('fixture journal unavailable')
   const permits: string[] = []
   const ledger = new ManagedCommandRoot(id, { journal: recovered.journal, clock,
-    authority: { publish: (permit) => { permits.push(permit.effect); command.answerPermit({ ...permit, allow: true }) } },
+    authority: { publish: (permit) => {
+      permits.push(permit.effect)
+      if (hooks.permit === undefined) command.answerPermit({ ...permit, allow: true })
+      else hooks.permit(permit)
+    } },
   }, recovered.prior)
   const message = createUserMessage({ content: [{ type: 'text', text: 'generated root request' }], source: { kind: 'user' } })
   const opened = ledger.open(parseOpenCommandRequest({ ref: { version: 1, commandId: 'command', requestId: 'request', attemptId: 'attempt', launchId: 'launch' },
@@ -74,6 +78,8 @@ async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: stri
     afterBind?: (binding: SubagentChildBinding) => Promise<void>
     afterComplete?: (receipt: SubagentCompletionReceipt) => Promise<void>
     beforePublish?: (ticket: SubagentReturnTicket) => Promise<void>
+    beforeFollowup?: () => Promise<void>
+    permit?: (request: PermitIdentity) => void
   } = {}
   const prepare = admission.prepare.bind(admission)
   admission.prepare = async (r) => {
@@ -107,6 +113,12 @@ async function fixture(compression: 'none' | 'zstd' = 'none', childOutput?: stri
             toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } })
           await activation.completion
           await activation.result
+          for (let followup = 0; followup < followups; followup++) {
+            await hooks.beforeFollowup?.()
+            await ctx.subagents.sendMessage(root, activation.childId, [{ type: 'text', text: 'generated follow-up' }],
+              { signal: exec.signal, toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } })
+            await ctx.subagents.completionOf(binding!)
+          }
         }
         return 'child joined'
       } catch (error) { toolError = error; throw error }
@@ -415,4 +427,155 @@ it.each(['none', 'zstd'] as const)('keeps two direct child identities in the sam
   expect(await createSessionCommandJournal(root, f.ctx.sessionPersistence, { participants: {
     resolve: async row => ({ session: children.get(row.childSessionId)!, persistence: f.ctx.sessionPersistence }),
   } })).toMatchObject({ status: 'ready', prior: { state: 'cut' } })
+})
+
+
+it.each(['none', 'zstd'] as const)('recovers two exact residencies of one direct child across three cold cycles %s', async (compression) => {
+  const f = await fixture(compression, undefined, 1, 1)
+  expect(await f.run()).toMatchObject({ state: 'cut', durable: true })
+  const participants = (await f.root.session.readEvents()).filter(e => e.type === 'managed-command/participant').map(e => e.data)
+  expect(participants.map(p => [p.version, p.phase])).toEqual([
+    [1, 'reserved'], [1, 'bound'], [1, 'child-ended'], [1, 'returned'],
+    [2, 'reserved'], [2, 'bound'], [2, 'child-ended'], [2, 'returned'],
+  ])
+  const first = participants[3]!, second = participants[7]!
+  if (first.phase !== 'returned' || second.phase !== 'returned' || second.version !== 2) throw new Error('missing exact returns')
+  expect(second.childSessionId).toBe(first.childSessionId)
+  expect(second.runId).not.toBe(first.runId)
+  expect(second.initialMessageId).not.toBe(first.initialMessageId)
+  expect(second.startSeq).toBe(first.throughSeq + 2)
+  expect(second.previous).toMatchObject({ operationId: first.operationId, messageId: first.messageId, entrySha256: first.entrySha256 })
+  expect(f.permits.filter(effect => effect === 'activation')).toHaveLength(2)
+  await f.registration.dispose(); await f.owner.dispose()
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const child = await f.restore(second.childSessionId), root = await f.restore(f.root.id)
+    const resolve = vi.fn(async () => ({ session: child, persistence: f.ctx.sessionPersistence }))
+    expect(await createSessionCommandJournal(root, f.ctx.sessionPersistence, { participants: { resolve } }))
+      .toMatchObject({ status: 'ready', prior: { state: 'cut' } })
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(second)
+    expect(child.seq).toBe(second.throughSeq + 2)
+    await f.closeRestored(child.id); await f.closeRestored(root.id)
+  }
+})
+
+it.each(['content', 'tool identity'] as const)('snapshots follow-up %s before queued child admission', async (change) => {
+  const f = await fixture('none', undefined, 1, 1)
+  const send = f.ctx.subagents.sendMessage.bind(f.ctx.subagents)
+  vi.spyOn(f.ctx.subagents, 'sendMessage').mockImplementation((sender, childId, content, options) => {
+    const toolCall = { ...options.toolCall! }
+    const supplied = { ...options, toolCall }
+    const pending = send(sender, childId, content, supplied)
+    if (change === 'content') {
+      const first = content[0]
+      if (first?.type !== 'text') throw new Error('missing text fixture')
+      first.text = 'caller changed nested text'
+      content.push({ type: 'text', text: 'caller appended input' })
+    } else {
+      toolCall.callId = brandString<typeof toolCall.callId>('caller-changed-call')
+      toolCall.rootCallId = brandString<typeof toolCall.rootCallId>('caller-changed-root-call')
+    }
+    supplied.signal = AbortSignal.abort(new Error('replacement must not affect the admitted signal'))
+    return pending
+  })
+  expect(await f.run()).toMatchObject({ state: 'cut', durable: true })
+  const text = f.request.initialMessage.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+  expect(text).toContain('generated follow-up')
+  expect(text).not.toContain('caller changed')
+  expect(text).not.toContain('caller appended')
+  expect(f.request.toolCall).toEqual({ callId: 'spawn-call', rootCallId: 'spawn-call' })
+  expect(Object.isFrozen(f.request.initialMessage.content)).toBe(true)
+  expect(f.request.initialMessage.content.every(Object.isFrozen)).toBe(true)
+  expect(Object.isFrozen(f.request.toolCall)).toBe(true)
+  expect(f.request.signal.aborted).toBe(false)
+  const returned = (await f.root.session.readEvents()).filter(event => event.type === 'managed-command/participant' && event.data.phase === 'returned')
+  expect(returned).toHaveLength(2)
+})
+
+it('a third residency refuses without a third activation or fallback', async () => {
+  const f = await fixture('none', undefined, 1, 2)
+  await expect(f.run()).rejects.toMatchObject({ code: 'ADMISSION_REFUSED' })
+  expect(f.permits.filter(effect => effect === 'activation')).toHaveLength(2)
+  expect((await f.root.session.readEvents()).filter(e => e.type === 'managed-command/participant' && e.data.phase === 'bound')).toHaveLength(2)
+})
+
+it.each(['authority', 'tail'] as const)('follow-up refuses changed %s before another child input', async (change) => {
+  const f = await fixture('none', undefined, 1, 1)
+  f.hooks.beforeFollowup = async () => {
+    if (change === 'authority') f.deny()
+    else {
+      const log = await f.ctx.sessionPersistence.open(f.request.childId, 'write')
+      try { await log.append([{ type: 'turn/start', seq: SessionSeq(f.binding.session.seq), time: Date.now(), data: { turn: 99 } }]) }
+      finally { await log.close() }
+    }
+  }
+  await expect(f.run()).rejects.toBeDefined()
+  expect((await f.root.session.readEvents()).filter(e => e.type === 'managed-command/participant' && e.data.phase === 'bound')).toHaveLength(1)
+})
+
+
+it('lost follow-up reservation ACK retains uncertainty and never retries input', async () => {
+  const f = await fixture('none', undefined, 1, 1)
+  f.hooks.beforeFollowup = async () => { vi.spyOn(f.rootWriter, 'acknowledge').mockRejectedValueOnce(new Error('generated lost ACK')) }
+  await expect(f.run()).rejects.toBeDefined()
+  const rows = (await f.root.session.readEvents()).filter(e => e.type === 'managed-command/participant')
+  expect(rows.filter(e => e.data.phase === 'reserved')).toHaveLength(2)
+  expect(rows.filter(e => e.data.phase === 'bound')).toHaveLength(1)
+  expect(await f.command.result).toMatchObject({ state: 'unresolved' })
+  await expect(f.ctx.subagents.sendMessage(f.root, f.activation.childId, [{ type: 'text', text: 'must not replay' }],
+    { signal: new AbortController().signal, toolCall: f.request.toolCall })).rejects.toBeDefined()
+  expect((await f.root.session.readEvents()).filter(e => e.type === 'managed-command/participant')).toEqual(rows)
+})
+
+it.each(['revoke', 'stop'] as const)('held second activation permit checks %s before materialization', async (mode) => {
+  const f = await fixture('none', undefined, 1, 1), offered = barrier()
+  let request: PermitIdentity | undefined
+  f.hooks.beforeFollowup = async () => { f.hooks.permit = (permit) => { request = permit; offered.resolve() } }
+  const running = f.run(); void running.catch(() => undefined)
+  await offered.promise
+  expect(request?.effect).toBe('activation')
+  if (mode === 'revoke') { f.deny(); f.command.answerPermit({ ...request!, allow: true }) }
+  else expect(f.command.stop(parseStopCommandRequest({ ref: f.command.ref, stopId: 'follow-stop', cause: 'user-cancel' }))).toBe('stopping')
+  await expect(running).rejects.toBeDefined()
+  expect((await f.root.session.readEvents()).filter(e => e.type === 'managed-command/participant' && e.data.phase === 'bound')).toHaveLength(1)
+  expect(await f.command.result).toMatchObject({ state: 'unresolved' })
+})
+
+it.each(['hold', 'refuse', 'stop', 'deadline-stop', 'abort', 'authority'] as const)('joins the restored child live flush before follow-up input: %s', async (mode) => {
+  const f = await fixture('none', undefined, 1, 1), entered = barrier(), release = barrier()
+  onTestFinished(release.resolve)
+  f.hooks.beforeFollowup = async () => {
+    const flush = f.ctx.sessions.flush.bind(f.ctx.sessions)
+    vi.spyOn(f.ctx.sessions, 'flush').mockImplementation(async (session) => {
+      if (session.id === f.request.childId) {
+        entered.resolve(); await release.promise
+        if (mode === 'refuse') return false
+      }
+      return flush(session)
+    })
+  }
+  let childCalls = 0
+  const stream = f.adapter.stream.bind(f.adapter)
+  vi.spyOn(f.adapter, 'stream').mockImplementation((options) => {
+    if (f.ctx.agents.currentInitiator()?.id !== f.root.id) childCalls++
+    return stream(options)
+  })
+  const run = f.run(); void run.catch(() => undefined)
+  await entered.promise
+  expect((await f.root.session.readEvents()).filter(event => event.type === 'managed-command/participant' && event.data.phase === 'bound')).toHaveLength(1)
+  const calls = childCalls
+  let joined = false
+  void run.finally(() => { joined = true }).catch(() => undefined)
+  if (mode === 'stop' || mode === 'deadline-stop') f.command.stop(parseStopCommandRequest({ ref: f.command.ref, stopId: 'flush-stop',
+    cause: mode === 'stop' ? 'user-cancel' : 'deadline-exceeded' }))
+  if (mode === 'authority') f.deny()
+  if (mode === 'abort') f.root.cancel({ kind: 'user' })
+  await new Promise<void>(resolve => setImmediate(resolve)); expect(joined).toBe(false)
+  expect(childCalls).toBe(calls)
+  release.resolve()
+  if (mode !== 'hold') {
+    await expect(run).rejects.toBeDefined()
+    expect(childCalls).toBe(calls)
+    expect((await f.root.session.readEvents()).filter(event => event.type === 'managed-command/participant' && event.data.phase === 'bound')).toHaveLength(1)
+  }
+  else expect(await run).toMatchObject({ state: 'cut', durable: true })
 })

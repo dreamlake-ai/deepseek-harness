@@ -25,6 +25,8 @@ export interface SubagentAdmissionRequest {
   readonly delivery: 'parent'
   readonly toolCall: SubagentToolCall
   readonly signal: AbortSignal
+  /** Exact manager-completed first residency; absent for fresh creation. */
+  readonly continuation?: { readonly binding: SubagentChildBinding; readonly receipt: SubagentCompletionReceipt }
 }
 
 /** Exact local objects established by normal Agent creation and persistence. */
@@ -52,6 +54,8 @@ export interface SubagentCompletionReceipt {
 
 /** Joined owner hooks; rejection is retained as unresolved and never retried. */
 export interface SubagentActivationParticipant {
+  /** Validate the exact restored prefix before Agent initialization may release queued work; required for continuation. */
+  restored?(binding: SubagentChildBinding): Promise<void>
   /** Install child admission before any initial input; reject unsupported composition. */
   bind(binding: SubagentChildBinding): Promise<void>
   /** Reserve the exact immutable return message before releasing child residency. */
@@ -73,6 +77,8 @@ export interface SubagentActivationPermit {
 
 /** Owner of durable authorization and child effect guards; absent means ordinary behavior. */
 export interface SubagentAdmission {
+  /** Exact first residency retained by the current command, or undefined; never activates a child. */
+  continuation?(childId: SessionId): SubagentAdmissionRequest['continuation']
   /** Revalidate the exact retained request synchronously before and after awaited work. */
   assertCurrent(request: SubagentAdmissionRequest): void
   /** Grant one start or reject before creation; no unguarded fallback. */

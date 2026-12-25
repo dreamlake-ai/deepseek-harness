@@ -72,12 +72,22 @@ export interface ChildParticipantEnd {
   readonly entrySha256: string
 }
 
+/** Exact returned predecessor plus its complete acknowledged prefix; v2 readers never infer a missing link. */
+export interface ChildParticipantPrevious extends ChildParticipantEnd {
+  readonly operationId: OperationId
+  readonly runId: import('@deepseek-ai/dsh-subagent').SubagentRunId
+  readonly initialMessageId: MessageId
+  readonly messageId: MessageId
+  readonly parentEventSeq: SessionSeq
+  readonly parentEntrySha256: string
+  readonly prefixSha256: string
+}
+
 /** Required direct-child accounting; every phase repeats the exact reservation. */
 export type ManagedCommandParticipant = ChildParticipantIdentity & {
-  readonly version: 1
   readonly ref: CommandRef
   readonly operationId: OperationId
-} & (
+} & ({ readonly version: 1 } | { readonly version: 2; readonly previous: ChildParticipantPrevious }) & (
   | { readonly phase: 'reserved' }
   | { readonly phase: 'bound'; readonly startSeq: SessionSeq }
   | { readonly phase: 'child-ended' } & ChildParticipantEnd
@@ -102,7 +112,7 @@ export type ChildAdmissionFactory = (
   command: import('./index.ts').ManagedCommand,
   root: import('@deepseek-ai/dsh-agent').Agent,
   subagents: import('@deepseek-ai/dsh-subagent').SubagentRuntime,
-  authorize: (request: import('@deepseek-ai/dsh-subagent').SubagentAdmissionRequest) => Extract<OperationCause, { kind: 'tool' }>,
+  authorize: (request: import('@deepseek-ai/dsh-subagent').SubagentAdmissionRequest, newEffect?: boolean) => Extract<OperationCause, { kind: 'tool' }>,
   hooks?: ChildProducerHooks,
 ) => import('@deepseek-ai/dsh-subagent').SubagentAdmission
 

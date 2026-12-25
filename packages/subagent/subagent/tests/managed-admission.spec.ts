@@ -308,12 +308,16 @@ it.each(['hold', 'reject'] as const)('waits for actual owning file fsync %s with
   await probe.close()
   // oxlint-disable-next-line typescript/unbound-method -- The fixture calls the saved method with each actual FileHandle receiver.
   const sync = prototype.sync
-  let intercepted = false
+  let intercepted = false, bound = false
+  const bind = f.participant.bind.bind(f.participant)
+  f.participant.bind = async (value) => { await bind(value); bound = true }
   const spy = vi.spyOn(prototype, 'sync').mockImplementation(async function (this: FileHandle) {
-    if (!intercepted) {
-      intercepted = true; entered.resolve(); await release.promise
+    // Header materialization syncs its directory before startActivation returns.
+    // Hold the bound child's actual file acknowledgement, not that startup sync.
+    if (bound && (await this.stat()).isFile()) {
+      if (!intercepted) { intercepted = true; entered.resolve(); await release.promise }
+      if (mode === 'reject') throw new Error('generated owned fsync refusal')
     }
-    if (mode === 'reject') throw new Error('generated owned fsync refusal')
     return sync.call(this)
   })
   const activation = await f.ctx.subagents.startActivation(f.spec); void activation.result.catch(() => undefined)

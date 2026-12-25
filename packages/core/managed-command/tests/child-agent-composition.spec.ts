@@ -8,6 +8,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import Subagents from '@deepseek-ai/dsh-subagent'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as ToolSubagent from '@deepseek-ai/dsh-tool-subagent'
+import * as ToolControl from '@deepseek-ai/dsh-tool-subagent-control'
 import { mountWorkingDirectoryFixture } from '../../../subagent/subagent/tests/working-directory-fixture.ts'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
@@ -305,4 +306,45 @@ it.each(['authority', 'abort'] as const)('rechecks prepared context after a held
   expect(await command.result).toMatchObject(mode === 'abort' ? { state: 'cut', durable: true } : { state: 'unresolved' })
   expect(f.adapter.calls).toBe(0)
   expect(f.agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.id === extra.id)).toHaveLength(0)
+})
+
+
+it('returns a direct child then sends one managed follow-up through the real tool', async () => {
+  const f = await fixture()
+  await f.ctx.plugin(ToolControl)
+  const firstJoined = barrier()
+  onTestFinished(() => { firstJoined.resolve() })
+  let firstOperation: string | undefined
+  f.ctx.on('session/event', (session, event) => {
+    if (session !== f.agent.session) return
+    if (event.type === 'managed-command/participant' && event.data.phase === 'returned') firstOperation ??= event.data.operationId
+    if (event.type === 'managed-command/record' && event.data.op === 'settled'
+      && event.data.operationId === firstOperation && event.data.result === 'done') firstJoined.resolve()
+  }, { global: true })
+  let rootCalls = 0, childCalls = 0
+  const childIds = new Set<string>()
+  f.adapter.body = async function* () {
+    const agent = f.ctx.agents.currentInitiator()!
+    if (agent !== f.agent) { childCalls++; childIds.add(agent.id); yield* text; return }
+    rootCalls++
+    if (rootCalls > 2) { yield* text; return }
+    if (rootCalls === 2) await firstJoined.promise
+    const name = rootCalls === 1 ? 'subagent' : 'send_message'
+    const args = JSON.stringify(rootCalls === 1
+      ? { name: 'worker', description: 'generated child', prompt: 'first input' }
+      : { agent: 'worker', message: 'second input' })
+    const id = brandString<ToolCallId>(rootCalls === 1 ? 'create-worker' : 'follow-worker')
+    yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+    yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args }
+    yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: args } }
+    yield { type: 'finish', reason: { kind: 'tool-calls' } }
+  }
+  const command = await opened(f)
+  const result = await command.result
+  const events = await f.agent.session.readEvents()
+  const errors = events.filter(event => event.type === 'tool/result').map(event => event.data)
+  expect(childCalls, JSON.stringify(errors)).toBe(2)
+  expect(childIds.size).toBe(1)
+  expect(result).toMatchObject({ state: 'cut', durable: true })
+  expect(events.filter(event => event.type === 'managed-command/participant' && event.data.phase === 'returned')).toHaveLength(2)
 })
