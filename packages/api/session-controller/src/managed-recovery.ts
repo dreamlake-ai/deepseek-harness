@@ -65,7 +65,9 @@ export class ManagedChildRecovery implements ChildParticipantResolver {
       return this.resolve(participant)
     }
     const saved = structuredClone(participant)
-    Object.freeze(saved.ref); Object.freeze(saved)
+    Object.freeze(saved.ref)
+    if (saved.version === 2) Object.freeze(saved.previous)
+    Object.freeze(saved)
     const work = this.restore(saved)
     this.pending.set(saved.childSessionId, { participant: saved, work })
     try { return await work } finally { this.pending.delete(saved.childSessionId) }

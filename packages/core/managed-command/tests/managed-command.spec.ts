@@ -896,6 +896,53 @@ describe('direct child participant recovery', () => {
   it.each([{ version: 2 }, { extra: true }, { phase: 'unknown' }, { operationId: '' }])('refuses nonclosed participant DTO %j', (delta) => {
     expect(() => parseManagedCommandParticipant({ ...chain()[4], ...delta })).toThrow()
   })
+  function continuedChain(): (ManagedCommandRecord | ManagedCommandParticipant)[] {
+    const rows = chain(), first = rows[7]!
+    if (!('phase' in first) || first.phase !== 'returned') throw new Error('Missing first return')
+    const previous = { operationId: first.operationId, runId: first.runId, initialMessageId: first.initialMessageId,
+      startSeq: first.startSeq, liveFromSeq: first.liveFromSeq, throughSeq: first.throughSeq, entrySha256: first.entrySha256,
+      messageId: first.messageId, parentEventSeq: first.parentEventSeq, parentEntrySha256: first.parentEntrySha256, prefixSha256: 'c'.repeat(64) }
+    const identity = { version: 2, previous, ref: first.ref, operationId: 'follow-up', runId: 'second-residency',
+      rootSessionId: root, parentSessionId: root, childSessionId: 'child', initialMessageId: 'second-input', callId: 'follow-call', rootCallId: 'follow-call' }
+    const phases = [
+      { ...identity, phase: 'reserved' }, { ...identity, phase: 'bound', startSeq: 10 },
+      { ...identity, phase: 'child-ended', startSeq: 10, liveFromSeq: 10, throughSeq: 18, entrySha256: 'd'.repeat(64) },
+      { ...identity, phase: 'returned', startSeq: 10, liveFromSeq: 10, throughSeq: 18, entrySha256: 'd'.repeat(64), messageId: 'second-return', parentEventSeq: 28, parentEntrySha256: 'e'.repeat(64) },
+    ].map(parseManagedCommandParticipant)
+    rows.splice(9, 0, parseManagedCommandRecord({ ref: first.ref, op: 'admitted', operationId: 'follow-up',
+      cause: { kind: 'tool', sessionId: root, turnStartSeq: 10, callId: 'follow-call', rootCallId: 'follow-call' },
+      subject: { kind: 'activation', childId: 'child' } }), ...phases,
+    parseManagedCommandRecord({ ref: first.ref, op: 'settled', operationId: 'follow-up', result: 'done' }))
+    const cut = rows.at(-1)!
+    if (!('op' in cut) || cut.op !== 'cut') throw new Error('Missing cut')
+    rows[rows.length - 1] = { ...cut, operations: 3 }
+    return rows
+  }
+  it('requires both returned residencies and both settlements before recovering a two-residency cut', () => {
+    const rows = continuedChain()
+    expect(recoverPriorCommand(rows)).toMatchObject({ state: 'cut' })
+    expect(recoverEncodedPriorCommand(wire(rows))).toMatchObject({ state: 'cut' })
+    for (let end = 10; end < rows.length; end++) expect(recoverEncodedPriorCommand(wire(rows.slice(0, end)))).toMatchObject({ state: 'unresolved' })
+  })
+  it.each(['predecessor-run', 'predecessor-end', 'predecessor-return', 'predecessor-input', 'prefix-change', 'range-gap', 'reused-run', 'reused-input', 'unsettled-first', 'late-first-settlement'] as const)(
+    'refuses malformed two-residency evidence: %s', (mutation) => {
+      const rows = continuedChain(), reserved = rows[10]!, bound = rows[11]!
+      if (!('phase' in reserved) || reserved.version !== 2 || !('phase' in bound) || bound.version !== 2) throw new Error('Missing continuation')
+      if (mutation === 'unsettled-first') rows.splice(8, 1)
+      else if (mutation === 'late-first-settlement') { const [settled] = rows.splice(8, 1); rows.splice(13, 0, settled!) }
+      else if (mutation === 'prefix-change') rows[11] = { ...bound, previous: { ...bound.previous, prefixSha256: 'f'.repeat(64) } }
+      else if (mutation === 'range-gap') rows[11] = parseManagedCommandParticipant({ ...bound, startSeq: 11 })
+      else {
+        const delta = mutation === 'predecessor-run' ? { previous: { ...reserved.previous, runId: 'wrong' } }
+          : mutation === 'predecessor-end' ? { previous: { ...reserved.previous, entrySha256: 'f'.repeat(64) } }
+            : mutation === 'predecessor-return' ? { previous: { ...reserved.previous, parentEntrySha256: 'f'.repeat(64) } }
+              : mutation === 'predecessor-input' ? { previous: { ...reserved.previous, initialMessageId: 'wrong' } }
+                : mutation === 'reused-run' ? { runId: reserved.previous.runId } : { initialMessageId: reserved.previous.initialMessageId }
+        rows[10] = parseManagedCommandParticipant({ ...reserved, ...delta })
+      }
+      expect(recoverPriorCommand(rows)).toMatchObject({ state: 'unresolved' })
+      expect(recoverEncodedPriorCommand(wire(rows))).toMatchObject({ state: 'unresolved' })
+    })
   it('accounts participant envelope bytes in the same predecode aggregate ceiling', () => {
     const rows = wire(chain())
     rows[4] = Buffer.concat([Buffer.from(' '.repeat(3 * 1024 * 1024)), rows[4]!])

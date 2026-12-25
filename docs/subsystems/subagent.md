@@ -207,6 +207,8 @@ interface SubagentSettledMessageSource {
 ```ts type-equiv
 /** Options for one model-authored message within a subagent tree. */
 interface SubagentSendMessageOptions {
+  /** Exact executing tool cause; required for managed direct-child follow-up, ignored by ordinary delivery. */
+  readonly toolCall?: SubagentToolCall
   /** Caller cancellation, owning the operation only until inbox acceptance. */
   readonly signal: AbortSignal
 }

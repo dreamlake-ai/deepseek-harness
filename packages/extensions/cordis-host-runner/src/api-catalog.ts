@@ -13784,7 +13784,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentActivationParticipant',
-    declaration: 'export interface SubagentActivationParticipant {\n    bind(binding: SubagentChildBinding): Promise<void>;\n    prepareReturn(request: SubagentAdmissionRequest, result: SubagentResult, message: UserMessage): Promise<SubagentReturnTicket>;\n    publishReturn(ticket: SubagentReturnTicket, publish: () => void): Promise<void>;\n    complete(receipt: SubagentCompletionReceipt): Promise<void>;\n    fail(receipt: SubagentCompletionReceipt, error: unknown): Promise<void>;\n}',
+    declaration: 'export interface SubagentActivationParticipant {\n    restored?(binding: SubagentChildBinding): Promise<void>;\n    bind(binding: SubagentChildBinding): Promise<void>;\n    prepareReturn(request: SubagentAdmissionRequest, result: SubagentResult, message: UserMessage): Promise<SubagentReturnTicket>;\n    publishReturn(ticket: SubagentReturnTicket, publish: () => void): Promise<void>;\n    complete(receipt: SubagentCompletionReceipt): Promise<void>;\n    fail(receipt: SubagentCompletionReceipt, error: unknown): Promise<void>;\n}',
   },
   {
     name: 'SubagentActivationPermit',
@@ -13796,7 +13796,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentAdmission',
-    declaration: 'export interface SubagentAdmission {\n    assertCurrent(request: SubagentAdmissionRequest): void;\n    prepare(request: SubagentAdmissionRequest): Promise<SubagentActivationPermit>;\n}',
+    declaration: 'export interface SubagentAdmission {\n    continuation?(childId: SessionId): SubagentAdmissionRequest[\'continuation\'];\n    assertCurrent(request: SubagentAdmissionRequest): void;\n    prepare(request: SubagentAdmissionRequest): Promise<SubagentActivationPermit>;\n}',
   },
   {
     name: 'SubagentAdmissionRegistration',
@@ -13804,7 +13804,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentAdmissionRequest',
-    declaration: 'export interface SubagentAdmissionRequest {\n    readonly root: Agent;\n    readonly parent: Agent;\n    readonly session: Session;\n    readonly provider: SubagentProvider;\n    readonly runId: SubagentRunId;\n    readonly childId: SessionId;\n    readonly initialMessage: UserMessage;\n    readonly delivery: \'parent\';\n    readonly toolCall: SubagentToolCall;\n    readonly signal: AbortSignal;\n}',
+    declaration: 'export interface SubagentAdmissionRequest {\n    readonly root: Agent;\n    readonly parent: Agent;\n    readonly session: Session;\n    readonly provider: SubagentProvider;\n    readonly runId: SubagentRunId;\n    readonly childId: SessionId;\n    readonly initialMessage: UserMessage;\n    readonly delivery: \'parent\';\n    readonly toolCall: SubagentToolCall;\n    readonly signal: AbortSignal;\n    readonly continuation?: {\n        readonly binding: SubagentChildBinding;\n        readonly receipt: SubagentCompletionReceipt;\n    };\n}',
   },
   {
     name: 'SubagentCapabilities',
@@ -13904,7 +13904,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentSendMessageOptions',
-    declaration: 'export interface SubagentSendMessageOptions {\n    readonly signal: AbortSignal;\n}',
+    declaration: 'export interface SubagentSendMessageOptions {\n    readonly toolCall?: SubagentToolCall;\n    readonly signal: AbortSignal;\n}',
   },
   {
     name: 'SubagentStartRequest',

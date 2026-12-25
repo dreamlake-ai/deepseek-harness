@@ -61,6 +61,7 @@ export async function createSessionCommandJournal(
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const restored = new Map<OperationId, ManagedCommandParticipant>()
   const parentRows = new Map<number, { digest: string; messageIds: readonly string[] }>()
+  const latestChildren = new Map<SessionId, Returned>()
   const activations = new Set<OperationId>(), childChecks: { verify: () => Promise<void>; assertCurrent: () => void }[] = []
   const rootHash = createHash('sha256')
   let scannedBytes = 0, scannedRows = 0
@@ -97,7 +98,7 @@ export async function createSessionCommandJournal(
         if (parent?.digest !== participant.parentEntrySha256 || !parent.messageIds.includes(participant.messageId)) {
           throw new ManagedCommandJournalError()
         }
-        childChecks.push(await verifyRestoredChild(participant, options.participants, account, signal))
+        latestChildren.set(participant.childSessionId, participant)
       }
     } else {
       const record = parseManagedCommandRecord(value.data)
@@ -113,6 +114,10 @@ export async function createSessionCommandJournal(
   signal?.throwIfAborted()
   const prior = recovery.finish()
   if (prior.state === 'unresolved') return { status: 'unresolved', prior }
+  for (const participant of latestChildren.values()) {
+    if (options?.participants === undefined) throw new ManagedCommandJournalError()
+    childChecks.push(await verifyRestoredChild(participant, options.participants, account, signal))
+  }
   if (session.seq !== sequence || persistence.durableLog(session) === undefined) throw new ManagedCommandJournalError()
   const rootEnd = sequence > 0 ? (await session.readEvents(SessionLogOffset(sequence - 1), sequence))[0] : undefined
   for (const check of childChecks) await check.verify()
@@ -195,9 +200,15 @@ export async function createSessionCommandJournal(
   const createChildAdmission: ChildAdmissionFactory = (command, root, subagents, authorize, hooks) => {
     if (!command.ownsJournal(journal) || root.session !== session || root.id !== session.id) throw new ManagedCommandJournalError()
     const requests = new Map<SubagentAdmissionRequest, { operationId: OperationId; cause: Extract<import('./types.ts').OperationCause, { kind: 'tool' }>; binding?: SubagentChildBinding }>()
+    const returned = new Map<SessionId, {
+      binding: SubagentChildBinding
+      receipt: SubagentCompletionReceipt
+      row: Returned
+      prefixSha256: string
+    }>()
     function current(request: SubagentAdmissionRequest, newEffect = true): void {
       signal?.throwIfAborted()
-      const cause = authorize(request), retained = requests.get(request)
+      const cause = authorize(request, newEffect), retained = requests.get(request)
       if (retained !== undefined && (cause.turnStartSeq !== retained.cause.turnStartSeq || cause.sessionId !== retained.cause.sessionId
         || cause.callId !== retained.cause.callId || cause.rootCallId !== retained.cause.rootCallId)) throw new ManagedCommandJournalError()
       if (root.session !== session || request.root !== root || request.parent !== root || request.session !== session
@@ -215,9 +226,19 @@ export async function createSessionCommandJournal(
     async function flush(): Promise<void> { await acknowledgePrefix() }
     return {
       assertCurrent(request) { current(request, false) },
+      continuation(childId) {
+        const previous = returned.get(childId)
+        if (previous === undefined || previous.row.version !== 1 || command.phase !== 'open') return undefined
+        current(previous.binding.request, false)
+        return Object.freeze({ binding: previous.binding, receipt: previous.receipt })
+      },
       async prepare(request) {
         current(request)
-        if (requests.has(request) || seenChildren.has(request.childId) || seenRuns.has(request.runId)) {
+        const previous = returned.get(request.childId), continuation = request.continuation
+        if (requests.has(request) || seenRuns.has(request.runId)
+          || (continuation === undefined ? seenChildren.has(request.childId) : previous === undefined
+            || previous.row.version !== 1 || previous.binding !== continuation.binding || previous.receipt !== continuation.receipt
+            || previous.receipt.state !== 'joined' || !seenChildren.has(request.childId))) {
           throw new ManagedCommandJournalError()
         }
         seenChildren.add(request.childId); seenRuns.add(request.runId)
@@ -232,13 +253,22 @@ export async function createSessionCommandJournal(
           operationId, cause: Object.freeze({ ...cause }),
         }
         requests.set(request, retained)
-        const identity = { version: 1 as const, ref: command.ref, operationId, runId: request.runId,
+        const version = previous === undefined ? { version: 1 as const } : { version: 2 as const, previous: {
+          operationId: previous.row.operationId, runId: previous.row.runId, initialMessageId: previous.row.initialMessageId,
+          messageId: previous.row.messageId, parentEventSeq: previous.row.parentEventSeq, parentEntrySha256: previous.row.parentEntrySha256,
+          startSeq: previous.row.startSeq, liveFromSeq: previous.row.liveFromSeq, throughSeq: previous.row.throughSeq,
+          entrySha256: previous.row.entrySha256, prefixSha256: previous.prefixSha256,
+        } }
+        // Consume eligibility before the first asynchronous permission request; uncertainty never restores it.
+        returned.delete(request.childId)
+        const identity = { ...version, ref: command.ref, operationId, runId: request.runId,
           rootSessionId: session.id, parentSessionId: session.id, childSessionId: request.childId,
           initialMessageId: request.initialMessage.id, callId: request.toolCall.callId, rootCallId: request.toolCall.rootCallId }
         let ticket: SubagentReturnTicket | undefined, end: Ended | undefined, childAck: SessionDurableAck | undefined
         let parentEvent: SessionEvent<'agent/inbox/spliced'> | undefined, parentAck: SessionDurableAck | undefined
         let startUsed = false, publicationUsed = false, publicationJoined = false, duplicatePublication = false
-        let completed: SubagentCompletionReceipt | undefined
+        let completed: SubagentCompletionReceipt | undefined, prefixSha256: string | undefined
+        let restorationVerified = continuation === undefined
         const unknown = (): void => { command.settle(operationId, 'lost') }
         try {
           record({ ...identity, phase: 'reserved' })
@@ -264,10 +294,27 @@ export async function createSessionCommandJournal(
               return result.value
             },
             participant: {
+              async restored(binding) {
+                try {
+                  current(request)
+                  if (!startUsed || restorationVerified || previous === undefined || binding.request !== request
+                    || !isDeepStrictEqual(binding.session.header, previous.binding.session.header)) throw new ManagedCommandJournalError()
+                  let rows = 0, bytes = 0
+                  const resolver = { resolve: () => Promise.resolve({ session: binding.session, persistence }) }
+                  const check = await verifyRestoredChild(previous.row, resolver, (row) => {
+                    rows++; bytes += row.byteLength
+                    if (rows > MANAGED_COMMAND_LIMITS.records || bytes > MANAGED_COMMAND_LIMITS.encodedBytes) {
+                      throw new ManagedCommandJournalError()
+                    }
+                  }, request.signal, previous.prefixSha256)
+                  await check.verify(); current(request); check.assertCurrent()
+                  restorationVerified = true
+                } catch (error) { unknown(); throw error }
+              },
               async bind(binding) {
                 try {
                   current(request)
-                  if (!startUsed || retained.binding !== undefined || binding.request !== request
+                  if (!startUsed || !restorationVerified || retained.binding !== undefined || binding.request !== request
                     || binding.session.id !== request.childId || binding.child.session !== binding.session
                     || root.ctx.agents.get(request.childId) !== binding.child) throw new ManagedCommandJournalError()
                   retained.binding = binding
@@ -281,6 +328,9 @@ export async function createSessionCommandJournal(
                         throw new ManagedCommandJournalError()
                       }
                       if (!command.settle(operationId, 'done')) throw new ManagedCommandJournalError()
+                      const row = live.get(operationId)
+                      if (row?.phase !== 'returned' || prefixSha256 === undefined) throw new ManagedCommandJournalError()
+                      returned.set(request.childId, { binding, receipt, row, prefixSha256 })
                       requests.delete(request)
                     } catch { unknown() }
                   }, unknown)
@@ -305,6 +355,20 @@ export async function createSessionCommandJournal(
                   current(request, false); assertBinding()
                   if (binding.session.seq !== sequence || ack.through.seq !== sequence - 1
                     || ack.liveFromSeq > state.startSeq || ack.through.seq < state.startSeq) throw new ManagedCommandJournalError()
+                  const scan = binding.writer.recoveryEntries?.bind(binding.writer)
+                  if (scan === undefined) throw new ManagedCommandJournalError()
+                  const hash = createHash('sha256')
+                  let rows = 0, bytes = 0
+                  for await (const row of scan({ signal: request.signal })) {
+                    current(request, false); rows++; bytes += row.byteLength
+                    if (rows > MANAGED_COMMAND_LIMITS.records || bytes > MANAGED_COMMAND_LIMITS.encodedBytes) {
+                      throw new ManagedCommandJournalError()
+                    }
+                    await exactRestoredRow(binding.session, row); hash.update(row)
+                  }
+                  current(request, false); assertBinding()
+                  if (binding.session.seq !== sequence) throw new ManagedCommandJournalError()
+                  prefixSha256 = hash.digest('hex')
                   childAck = ack
                   end = { ...identity, phase: 'child-ended', startSeq: state.startSeq, liveFromSeq: ack.liveFromSeq,
                     throughSeq: ack.through.seq, entrySha256: digest(binding.writer.encodedEntry(ack.through)) }
@@ -323,7 +387,8 @@ export async function createSessionCommandJournal(
               },
               async publishReturn(value, publish) {
                 try {
-                  current(request)
+                  current(request, false)
+                  if (command.phase !== 'open') throw new ManagedCommandJournalError()
                   if (value !== ticket || ticket === undefined || publicationUsed || end === undefined) {
                     throw new ManagedCommandJournalError()
                   }
@@ -385,9 +450,12 @@ async function exactRestoredRow(session: Session, row: Uint8Array): Promise<Sess
 
 /** Exhaust and join one exact normally restored child without starting or repairing it. */
 async function verifyRestoredChild(
-  participant: Returned, resolver: ChildParticipantResolver, account: (row: Uint8Array) => void, signal?: AbortSignal,
+  participant: Returned, resolver: ChildParticipantResolver, account: (row: Uint8Array) => void,
+  signal?: AbortSignal, expectedPrefix?: string,
 ): Promise<{ verify: () => Promise<void>; assertCurrent: () => void }> {
-  Object.freeze(participant.ref); Object.freeze(participant)
+  Object.freeze(participant.ref)
+  if (participant.version === 2) Object.freeze(participant.previous)
+  Object.freeze(participant)
   const resolved = await resolver.resolve(participant)
   signal?.throwIfAborted()
   if (resolved === undefined || resolved.session.id !== participant.childSessionId) throw new ManagedCommandJournalError()
@@ -400,12 +468,25 @@ async function verifyRestoredChild(
     || view?.recoveryEntries === undefined) throw new ManagedCommandJournalError()
   const recoveryEntries = view.recoveryEntries.bind(view)
   let final: SessionEvent | undefined, initial = false, resume = false
-  const scanHash = createHash('sha256')
+  const scanHash = createHash('sha256'), prefixHash = createHash('sha256'), previousHash = createHash('sha256')
+  const previous = participant.version === 2 ? participant.previous : undefined
+  let previousInitial = false, previousEnd = false, previousResume = false
   for await (const row of recoveryEntries(signal === undefined ? undefined : { signal })) {
     signal?.throwIfAborted()
     account(row); scanHash.update(row)
     const event = await exactRestoredRow(session, row)
-    if (event.seq >= participant.startSeq && event.type === 'agent/inbox/spliced'
+    if (event.seq <= participant.throughSeq) prefixHash.update(row)
+    if (previous !== undefined) {
+      if (event.seq <= previous.throughSeq) previousHash.update(row)
+      if (event.seq >= previous.startSeq && event.seq <= previous.throughSeq && event.type === 'agent/inbox/spliced'
+        && event.data.inserted.some(message => message.id === previous.initialMessageId)) previousInitial = true
+      if (event.seq === previous.throughSeq) previousEnd = digest(row) === previous.entrySha256
+      if (event.seq === previous.throughSeq + 1) {
+        if (event.type !== 'session/end-seed' || !isDeepStrictEqual(event.data, {})) throw new ManagedCommandJournalError()
+        previousResume = true
+      }
+    }
+    if (event.seq >= participant.startSeq && event.seq <= participant.throughSeq && event.type === 'agent/inbox/spliced'
       && event.data.inserted.some(message => message.id === participant.initialMessageId)) initial = true
     if (event.seq === restoredAt) {
       if (event.type !== 'session/end-seed' || !isDeepStrictEqual(event.data, {})) throw new ManagedCommandJournalError()
@@ -417,7 +498,10 @@ async function verifyRestoredChild(
     }
   }
   signal?.throwIfAborted()
-  if (!initial || !resume || final === undefined || session.seq !== sequence) throw new ManagedCommandJournalError()
+  if (!initial || !resume || final === undefined || session.seq !== sequence
+    || (expectedPrefix !== undefined && prefixHash.digest('hex') !== expectedPrefix)
+    || (previous !== undefined && (!previousInitial || !previousEnd || !previousResume
+      || previousHash.digest('hex') !== previous.prefixSha256))) throw new ManagedCommandJournalError()
   const end = final
   const recheck = (): void => { if (session.seq !== sequence) throw new ManagedCommandJournalError(); view.encodedEntry(end) }
   recheck()
