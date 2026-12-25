@@ -1,7 +1,7 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createInboxStub, createUnpublishedSession, MemorySessionDataService, unsupportedModel, provideWorkingDirectoryFixture, registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -16,6 +16,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import TerminalSessionService, { type TerminalSessionId } from '@deepseek-ai/dsh-terminal'
 import type { TerminalBackend, TerminalBackendSession, TerminalSendOperation, TerminalSendRead, TerminalSendRequest, TerminalSessionStatus, TerminalSignal } from '@deepseek-ai/dsh-terminal'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
+import { JobError } from '@deepseek-ai/dsh-jobs'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import * as ToolPty from '@deepseek-ai/dsh-tool-terminal'
 import { sendSource } from '../src/background.ts'
@@ -542,14 +543,24 @@ describe('tool-terminal task integration', () => {
   it('renders the already-closing kill result', async () => {
     const { ctx, agent, stub } = await setup(false)
     await call(ctx, 'terminal_open', { type: 'stub' }, agent)
-    stub.sessions[0]!.closeGate = Promise.withResolvers<undefined>()
+    const gate = Promise.withResolvers<undefined>()
+    stub.sessions[0]!.closeGate = gate
+    const kill = vi.spyOn(ctx.terminals, 'kill')
     const first = ctx.terminals.kill(agent, brandString<TerminalSessionId>('pty-1'))
     const second = call(ctx, 'terminal_close', { sessionId: 'pty-1' }, agent)
-    stub.sessions[0]!.closeGate?.resolve(undefined)
-    await first
-    const result = await second
-    expect(text(result)).toBe('terminal session pty-1 was already closing')
-    expect(result).toMatchObject({ isError: false, value: { sessionId: 'pty-1', outcome: 'already-closing' } })
+    try {
+      await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(2))
+      gate.resolve(undefined)
+      await first
+      const result = await second
+      expect(text(result)).toBe('terminal session pty-1 was already closing')
+      expect(result).toMatchObject({ isError: false, value: { sessionId: 'pty-1', outcome: 'already-closing' } })
+    } finally {
+      gate.resolve(undefined)
+      await Promise.allSettled([first, second])
+      kill.mockRestore()
+      await ctx.fiber.dispose()
+    }
   })
 
   it('renders an exited session detail for background completion', async () => {
@@ -567,5 +578,32 @@ describe('tool-terminal plugin shape', () => {
     expect('default' in ToolPty).toBe(false)
     expect(ToolPty.name).toBe('tool-terminal')
     expect(ToolPty.inject).toEqual(['terminals', 'tools', 'systemPrompt', 'workingDirectory'])
+  })
+})
+
+
+describe('terminal background admission', () => {
+  it.each(['allow', 'refuse', 'abort', 'unknown'] as const)('waits before input and preserves %s without foreground resend', async (mode) => {
+    const { ctx, agent, stub } = await setup(true)
+    await call(ctx, 'terminal_open', { type: 'stub' }, agent)
+    const start = vi.spyOn(stub.sessions[0]!, 'startSend'), release = Promise.withResolvers<undefined>()
+    const abort = new AbortController(), original = ctx.jobs.startAdmitted.bind(ctx.jobs)
+    const admission = vi.spyOn(ctx.jobs, 'startAdmitted').mockImplementation(async (spec, signal) => {
+      await release.promise
+      if (mode === 'refuse') throw new JobError('ordinary refusal still forbids background fallback', 'JOB_LIMIT_REACHED', { ordinaryNoEffect: true })
+      const id = await original(spec, signal)
+      if (mode === 'unknown') throw new JobError('started reply lost', 'JOB_START_UNKNOWN')
+      return id
+    })
+    try {
+      const pending = callWithSignal(ctx, 'terminal_send', { sessionId: 'pty-1', text: 'generated', run_in_background: true }, agent, abort.signal)
+      await vi.waitFor(() => expect(admission).toHaveBeenCalledTimes(1))
+      expect(start).not.toHaveBeenCalled()
+      if (mode === 'abort') abort.abort()
+      release.resolve(undefined)
+      expect((await pending).isError).toBe(mode !== 'allow')
+      expect(start).toHaveBeenCalledTimes(mode === 'allow' || mode === 'unknown' ? 1 : 0)
+      expect(admission.mock.calls[0]![0]).toMatchObject({ owner: agent.id, kind: 'pty-send', toolCall: expect.any(Object) })
+    } finally { release.resolve(undefined); vi.restoreAllMocks(); await ctx.fiber.dispose() }
   })
 })

@@ -163,6 +163,10 @@ To start an Agent, use `ctx.agents.createFromData(child, options)`. To manage th
 
 -----
 
+### Preparing an exact append
+
+`SessionStore.prepareAppend(session, type, data)` snapshots a non-surface event with its final sequence and timestamp without publishing it. The returned envelope is deeply frozen. Its one-use `commit()` publishes that same object through the ordinary Session path; another append or a changed store attachment refuses the candidate without renumbering it. Preparation is not a reservation or a durability receipt.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

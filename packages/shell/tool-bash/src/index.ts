@@ -14,6 +14,7 @@ import { isAbsolute, sep } from 'node:path'
 import { defineTool, TOOL_ABORTED, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, TerminalCallView, ToolDefinition, ToolHostTarget, ToolExecution, ToolResult, ToolResultView } from '@deepseek-ai/dsh-tools'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { JobError } from '@deepseek-ai/dsh-jobs'
 import type { JobId, JobRegistry, JobSpec, JobView } from '@deepseek-ai/dsh-jobs'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-shell-env'
@@ -338,7 +339,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const job = execHostBash.start(target, {
         command: args.command, workdir: args.workdir, maxBytes: stdoutMaxBytes, sandboxPolicy: resolved,
       })
-      return { kind: 'background' as const, jobId: jobs.start({ ...jobIdentity(args, exec), run: job.run }), cwd: job.cwd }
+      return { kind: 'background' as const, jobId: await jobs.startAdmitted({ ...jobIdentity(args, exec), run: job.run }, exec.signal), cwd: job.cwd }
     }
     const spec = ctx.shell.resolve({ command: args.command, ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {} })
     try {
@@ -363,13 +364,13 @@ export function apply(ctx: Context, config: Config = {}): void {
     const background = jobs !== undefined
     const promote = background && promoteOnTimeout
     /** Register the command as a job; the process spawns inside the starter, after admission. */
-    const startJob = (
+    const startJob = async (
       registry: JobRegistry, args: BashToolArgs, exec: ToolExecution, spec: ShellExecSpec, attached = false,
-    ): StartedJob => {
+    ): Promise<StartedJob> => {
       let proc: ShellExecution | undefined
       let stopped: string | undefined
       let hooks: ProcessJobHooks | undefined
-      const id = registry.start({
+      const id = await registry.startAdmitted({
         ...jobIdentity(args, exec),
         ...attached ? { attached: true } : {},
         output: processSources(() => proc),
@@ -392,13 +393,19 @@ export function apply(ctx: Context, config: Config = {}): void {
             },
           }
         },
-      })
+      }, exec.signal)
       return { id, process: () => proc, stopped: () => stopped, failure: () => hooks?.failure() }
     }
     /** Wait on a registered foreground command until it settles or the timeout passes. */
     const waitOnJob = async (registry: JobRegistry, attached: StartedJob, exec: ToolExecution, spec: ShellExecSpec) => {
       const owner = exec.agent?.id
       const timeoutMs = spec.timeoutMs
+      const removeCollected = () => {
+        if (exec.agent !== undefined) {
+          registry.trackCollection(attached.id, exec.agent, { callId: exec.callId, rootCallId: exec.rootCallId })
+        }
+        registry.remove(attached.id, owner)
+      }
       /**
        * Stop the job on this call's own account and stay on it until it
        * settles, so the settlement is `awaited` and no completion notice
@@ -410,7 +417,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const stop = async (reason: string): Promise<JobView> => {
         registry.kill(attached.id, owner, reason)
         const settled = await registry.wait(attached.id, timeoutMs, owner)
-        if (settled.status !== 'running' && settled.status !== 'stopping') registry.remove(attached.id, owner)
+        if (settled.status !== 'running' && settled.status !== 'stopping') removeCollected()
         else registry.detach(attached.id, owner)
         return settled
       }
@@ -461,7 +468,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       // Settled while the call waited: the model never saw the id, so the
       // record leaves the registry with this result. The process handle keeps
       // the split streams and classification the foreground result needs.
-      registry.remove(attached.id, owner)
+      removeCollected()
       const process = attached.process()
       // No process was published: the starter failed before the spawn. The
       // original error keeps its class and code, exactly as the foreground
@@ -600,23 +607,26 @@ export function apply(ctx: Context, config: Config = {}): void {
           // The caller owns cancellation until ctx.jobs commits detached ownership.
           if (exec.signal.aborted) throw toolAborted()
           const spec = ctx.shell.resolve({ ...request, onExpiry: 'none' })
-          return { kind: 'background' as const, jobId: startJob(jobs, args, exec, spec).id, cwd: spec.workdir }
+          return { kind: 'background' as const, jobId: (await startJob(jobs, args, exec, spec)).id, cwd: spec.workdir }
         }
         // A foreground call registers an attached job the tool waits on, staying
         // out of the background roster until the timeout promotes (detaches) it.
-        // Admission refused at the start (the owner's job limit, no controller)
-        // runs the command under the deadline kill instead, exactly as a
-        // composition without a registry does.
+        // Only a classified ordinary no-effect refusal permits the deadline-killed
+        // fallback. Managed or uncertain admission must never start another command.
         if (jobs !== undefined && promote) {
           const spec = ctx.shell.resolve({ ...request, onExpiry: 'none' })
           let attached: StartedJob | undefined
           try {
-            attached = startJob(jobs, args, exec, spec, true)
+            attached = await startJob(jobs, args, exec, spec, true)
           } catch (error) {
+            if (exec.signal.aborted) throw toolAborted()
+            if (!(error instanceof JobError) || !error.ordinaryNoEffect
+              || (error.code !== 'JOB_LIMIT_REACHED' && error.code !== 'JOB_CONTROLLER_UNAVAILABLE')) throw error
             ctx.logger.warn(`bash: job registration refused, running in the foreground with the timeout kill instead: ${String(error)}`)
           }
           if (attached !== undefined) return waitOnJob(jobs, attached, exec, spec)
         }
+        if (exec.signal.aborted) throw toolAborted()
         const spec = ctx.shell.resolve({ ...request, signal: exec.signal })
         let result: ShellRunResult
         try {

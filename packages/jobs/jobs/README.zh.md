@@ -58,6 +58,16 @@ kind: "package-reference"
 
 -----
 
+`attachAdmission(owner, admission)` 安装受副作用作用域管理、绑定确切 Agent 的准入端口。不支持此能力的实现会拒绝绑定。绑定期间，同步 `start` 对该所有者返回 `JOB_ADMISSION_REQUIRED`，普通所有者保持原有同步行为。受管发起 Agent 不能通过省略所有者或指定其他所有者绕过准入。`startAdmitted(spec, signal)` 在等待端口前分配注册表生成的 ID 并快照注册输入；随后在唯一一次同步启动前重新检查所有者、控制器、容量、取消状态和绑定。端口必须返回该确切 ID，不能延后或重复调用启动器。进入启动器后的异常属于 `JOB_START_UNKNOWN`，包括生产者未返回钩子的情况；必须保留所有权，不得重发。
+
+端口收到包含已捕获 `JobExecution` 的完成回执。其 `joined` Promise 等待原始生产者完成和输出泵最终排空；记录失败、生产者完成被拒绝、输出失败或取消不确定性都会导致拒绝。强制终态投影和已唤醒的等待者不代表资源已汇合。解绑后，待定准入或已捕获工作仍阻止同步启动；结果不确定时继续拒绝。可信准入所有者必须在结算作业前登记所选后继交付；注册表事件不能授权执行。
+
+### Joined completion controllers
+
+托管作业要求唯一的作用域 `attachController(name, completion)` 端口。注册表在准入前分配通知消息 ID，并保留原始 Agent。`JobAdmissionRequest.completion` 独立于原始工作等待所选控制器，准入内部不能等待它。直接 `enqueue` 返回必须汇合的决定。准入请求携带预先分配的完成票据，只有选定控制器结束且其确切保留回执验证后才解决。同步 `settled` 事件仍只是观察；其临时托管标记禁止普通通知回退，即使控制器提前拒绝。`publishCompletion` 接受预先分配的确切输入，并返回准入所有者保留的回执。`trackCollection` 返回非阻塞票据：工具必须先返回，自己的结果才可能提交。持久回执覆盖确切插入、成功的收集工具结果或取消记账及所属 writer 确认；不证明模型已经消费。普通回执明确不提供持久性保证。
+
+控制器拒绝、关闭或返回伪造回执时，调用 `refuseCompletion` 保留未解决证据、关闭托管准入并唤醒等待者，不追加记录或完成许可。不确定的发布不能重发。只有普通容量或控制器预检产生的 `JobError.ordinaryNoEffect` 允许退回前台；托管拒绝、取消及进入启动器后的错误均不允许。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 

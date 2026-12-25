@@ -6,6 +6,10 @@ The **durability seam** for the event log. [session.md](session.md) describes th
 
 The seam is a [capability seam](../glossary.md#capability-seam): one abstract service ([dsh-session-persistence](../../packages/session/session-persistence), `ctx.sessionPersistence`) exposing `create`/`open`/`stat`/`list` over the existing `SessionEvent` — **no parallel persisted event type** — where `create` and `open` return a per-session `SessionHandle` (`read`/`append`/`flush`/`close`) that carries all log access and single-writer ownership. The repository ships [dsh-session-persistence-jsonl](../../packages/session/session-persistence-jsonl) as its provider; out-of-tree providers may implement the same service contract. See the [session-persistence reference](../../packages/session/session-persistence/README.md).
 
+## `SessionDurableLog` and `SessionDurableAck`
+
+An optional `durableLog(session)` view binds to the exact live Session object and its existing writer. `encodedEntry(event)` measures the final logical row, including LF, without publishing it. `acknowledge()` captures the last committed event at call time and returns that same event object as `through`, with `liveFromSeq` identifying the start of the unbroken live-routed range. Later events require another call. Unsupported backends and missing or foreign writers return no view; closing, conflicting, interrupted or failed writers cannot return a receipt. JSONL uses its existing drain, file synchronization and torn-tail repair, with a final ownership check. It does not infer durability from a generic flush result or read back through a second writer.
+
 ## `SessionHandle` — one open channel onto a stored session
 
 Every log read and write flows through a handle, never through id-addressed service methods: the handle is the single door the cross-process write lease guards. A read returns a caller-owned outer slice and the producer-established aliasing state of its event values. One handle type serves both accesses — a mutation on a `read` handle is a runtime `SessionReadOnlyError` rather than a typed split — and in-process single-writer ownership makes a second `open(id, 'write')` reject with `SessionAlreadyOwnedError` while an owner is active.
@@ -424,6 +428,17 @@ abstract open(id: SessionId, access: SessionAccess, options?: SessionPersistence
 abstract flush(): Promise<void>
 
 /**
+ * Obtain the durability view of the writer that stores this live Session's
+ * published events. The view stays bound to that writer and Session object;
+ * its operations refuse once the writer starts closing. A backend that does
+ * not support acknowledgement inherits this implementation.
+ * @param _session - the live Session object, matched by identity rather than id.
+ * @returns the view, or `undefined` when the backend does not support it or
+ *   no open writer in this service instance is bound to this exact object.
+ */
+durableLog(_session: Session): SessionDurableLog | undefined
+
+/**
  * Observe one stored session without reading its event log or taking
  * ownership.
  *
@@ -467,7 +482,7 @@ abstract capabilities(): SessionPersistenceCapabilities
 abstract reserveDeletion( id: SessionId, options?: SessionPersistenceReserveDeletionOptions, ): Promise<SessionDeletionReservation>
 ```
 
-Types: [SessionId](core.md)
+Types: [Session](session.md) · [SessionId](core.md)
 
 Source: [`packages/session/session-persistence/src/index.ts`](../../packages/session/session-persistence/src/index.ts)
 <!-- END GENERATED cordis-surface -->

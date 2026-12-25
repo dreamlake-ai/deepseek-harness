@@ -38,6 +38,8 @@ interface SubagentCapabilities {
 ```ts type-equiv
 /** One managed child execution and its result delivery policy. */
 interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 'signal'> {
+  /** Exact execution cause for attached managed admission; omitted for ordinary callers. */
+  readonly toolCall?: SubagentToolCall
   /** Registered backend to use. */
   readonly provider: string
   /** Short task label retained in cataloged child membership. */
@@ -74,6 +76,8 @@ interface SubagentActivation {
    * Teardown failures are reported by dispose() without replacing a captured result.
    */
   readonly result: Promise<SubagentResult>
+  /** Present only for managed admission; joined local writer and selected return evidence. */
+  readonly completion?: Promise<SubagentCompletionReceipt> | undefined
   /** Stop and release only this activation; rejects on teardown failure. */
   dispose(): Promise<void>
 }
@@ -394,6 +398,8 @@ type SubagentDescendantListEntry = SubagentListEntry & {
 
 
 
+`completionOf(binding)` must be captured during the original binding callback from the exact service that issued it. It returns the retained manager promise and refuses copied, foreign or retired bindings. Awaiting the participant’s `complete` callback is insufficient: the manager still checks current ownership and the final child sequence afterward. A failed final check resolves the actual completion as unresolved, even if the participant already recorded a returned receipt.
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -441,6 +447,22 @@ Named provider registry with managed activations, durable discovery, and local c
  * @returns The numeric limit, or undefined when the provider owns depth enforcement.
  */
 resolveMaxDepth(configured?: number | 'provider-managed'): number | undefined
+
+/**
+ * Attach one managed local-child owner to an otherwise idle subagent tree.
+ * @param root - exact live root Agent; existing children cannot be adopted.
+ * @param admission - current authorization and joined child/return accounting.
+ * @returns close, join and disposal of that exact registration.
+ */
+attachAdmission(root: Agent, admission: SubagentAdmission): SubagentAdmissionRegistration
+
+/**
+ * Retain the actual completion of an exact currently managed child binding.
+ * @param binding - original binding issued to the registered admission owner.
+ * @returns the manager-owned promise, resolved only after final completion checks.
+ * @throws when the binding is copied, foreign or no longer owned.
+ */
+completionOf(binding: SubagentChildBinding): Promise<SubagentCompletionReceipt>
 
 /**
  * Start a local child under its reserved identity.

@@ -130,6 +130,8 @@ view.activation                        // 'armed' | 'disarmed' — not persisted
 
 -----
 
+受管理的所有者通过 `attachDriver` 和 `attachAdmission` 注册确切的驱动器与准入。普通变更仍同步完成。`fromTool` 仅在同步回调期间携带当前调用标识；驱动器变更使用独立保留的注册。准入可在目标追加前拒绝，而提交后的失败保留可能产生的影响。`deliver` 在发布前预留确切的轮次或延迟上下文输入；其接受回执并非持久性确认。替换所有者或驱动器会使准入失效。仅在调度器和发布工作全部汇合后释放附件。
+
 <a id="model-experience"></a>
 ## 模型体验
 

@@ -61,7 +61,7 @@ kind: "package-reference"
 
 ### 后台发送
 
-`terminal_send(run_in_background: true)` 立即返回 job id，而不是等待。任务用 `job_output` 收集——它会等待并读取增量输出——用 `job_kill` 停止，后者向前台进程组投递真正的 `SIGINT`。缺少任务接口面时，后台模式会在写入输入之前失败。
+`terminal_send(run_in_background: true)` 等待任务准入后返回任务 id，不等待发送完成。通过 `job_output` 等待并读取增量输出，通过 `job_kill` 向前台进程组发送真实 `SIGINT` 来停止任务。缺少任务能力时，后台模式在写入输入前失败。`startAdmitted` 保留精确持有者和工具调用身份，并在 `startSend` 前检查调用者取消。准入拒绝、取消或启动结果未知都不会通过前台路径重发输入；不支持异步准入的提供者必须拒绝。
 
 ### 可观察结果与失败
 

@@ -163,6 +163,8 @@ interface GoalChanged {
 
 [`GoalService`](../../packages/goal/goal/src/index.ts) 解析创建默认值、从可选注册的 `goal` 投影读取严格回放结果、校验传入的 agent（智能体）是注册表中的确切活跃实例、以比较并设置方式执行变更，并发出 `goal/changed` 通知；监听器故障会被隔离。注册表或 key 缺失时，第一次依赖它们的访问会失败。包 [README](../../packages/goal/goal/README.zh.md) 定义可调用 API 和面向模型的约定。
 
+`GoalAdmission` 将同步的 `GoalMutationRequest`/`GoalMutationReceipt` 提交和异步的 `GoalDeliveryRequest`/`GoalDeliveryReceipt` 发布绑定到确切的 Agent。`GoalToolCall` 标识执行工具及根调用。`GoalDriver` 关闭准入并汇合真实调度器；`GoalDriverRegistration` 拥有其限制性变更作用域。`GoalAdmissionRegistration` 保留该驱动器并在释放前拒绝替换。这些仅宿主使用的类型不会改变目标线协议投影或持久化目标载荷。
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -178,6 +180,36 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 Goal service (`ctx.goals`) backed exclusively by the owning session log.
 
 ```ts cordis-catalog
+/** Attribute synchronous mutations to the exact initiating tool.
+ * @param agent - exact live owner.
+ * @param call - retained tool and root call IDs.
+ * @param invoke - synchronous goal mutation.
+ * @returns the unmodified mutation result.
+ */
+fromTool<T>(agent: Agent, call: GoalToolCall, invoke: () => T): T
+
+/** Register the exact scheduler; the owner must close and join before disposal.
+ * @param agent - exact live owner.
+ * @param driver - scheduler implementation.
+ * @returns owned synchronous mutation scope and disposer.
+ */
+attachDriver(agent: Agent, driver: GoalDriver): GoalDriverRegistration
+
+/** Bind one managed owner to the current scheduler without adopting armed work.
+ * @param agent - exact live owner.
+ * @param admission - synchronous mutation and joined delivery accounting.
+ * @returns retained scheduler and attachment disposer.
+ */
+attachAdmission(agent: Agent, admission: GoalAdmission): GoalAdmissionRegistration
+
+/** Publish a pre-created round or deferred tool context through current admission.
+ * @param agent - exact live owner.
+ * @param input - complete message and exact revision/cause.
+ * @param publish - synchronous one-shot input submission.
+ * @returns publication decision; durability is accounted separately.
+ */
+deliver(agent: Agent, input: GoalDeliveryRequest, publish: (message: UserMessage) => void): Promise<GoalDeliveryReceipt>
+
 /**
  * Read the current goal for one exact live agent.
  * @param agent - owning live agent.
@@ -264,7 +296,7 @@ block(agent: Agent, ref: GoalRef, reason: GoalBlockReason): GoalView
 @Remote('create') remoteExportCreate(agent: Agent, request: CreateGoalRequest): CreateGoalResult
 ```
 
-Types: [Agent](core.zh.md)
+Types: [Agent](core.zh.md) · [UserMessage](session.zh.md)
 
 Source: [`packages/goal/goal/src/index.ts`](../../packages/goal/goal/src/index.ts)
 

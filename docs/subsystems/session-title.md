@@ -169,6 +169,13 @@ Log-backed title fold plus asynchronous fallback generation.
 
 ```ts cordis-catalog
 /**
+ * Close title admission synchronously and abort and join this Session's existing work.
+ * @param session - exact live Session in this service's store.
+ * @returns an independent hold; manual rename/refresh refuse until every hold releases.
+ */
+hold(session: Session): SessionTitleHold
+
+/**
  * Read the latest folded title from one live or replayed session through
  * the host-only snapshot projection.
  * @param session - session whose log is the title source of truth.

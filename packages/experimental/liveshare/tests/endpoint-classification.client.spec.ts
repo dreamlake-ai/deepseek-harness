@@ -33,3 +33,10 @@ describe('viewer endpoint classification', () => {
         + 'missing []; unexpected ["newPlugin/endpoint"]')
   })
 })
+
+
+it('keeps managed Session commands owner-only rather than granting shared viewers admission or status', () => {
+  for (const endpoint of ['session/commandObserve', 'session/commandOpen', 'session/commandPermit', 'session/commandStop', 'session/commandStatus'] as const) {
+    expect(COMPLETE_VIEWER_ENDPOINT_CLASSES[endpoint]).toBe('owner-only')
+  }
+})

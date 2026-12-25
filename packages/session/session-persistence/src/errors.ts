@@ -6,6 +6,7 @@
  * @module @deepseek-ai/dsh-session-persistence/errors
  */
 
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 
@@ -73,6 +74,30 @@ export class SessionHandleClosedError extends Error {
   constructor(readonly sessionId: SessionId, operation: string) {
     super(`session "${sessionId}": ${operation} on a closed handle`)
     this.name = 'SessionHandleClosedError'
+  }
+}
+
+/** Reasons a writer refuses to encode or acknowledge events for a live Session. */
+export type SessionDurableLogErrorCode =
+  | 'SESSION_DURABLE_LOG_CLOSING'
+  | 'SESSION_DURABLE_LOG_ROUTE_GAP'
+  | 'SESSION_DURABLE_LOG_SOURCE_CONFLICT'
+
+/**
+ * The owning writer cannot attribute durable rows to the live Session that
+ * asked. The refusal makes no statement about which events are stored.
+ */
+export class SessionDurableLogError extends HarnessError {
+  declare readonly code: SessionDurableLogErrorCode
+  /**
+   * @param sessionId - the Session whose durability was requested.
+   * @param code - stable refusal reason.
+   * @param reason - the same reason as message text.
+   * @param options - optional original failure preserved as cause.
+   */
+  constructor(readonly sessionId: SessionId, code: SessionDurableLogErrorCode, reason: string, options?: ErrorOptions) {
+    super(`session "${sessionId}": durability cannot be acknowledged: ${reason}`, code, options)
+    this.name = 'SessionDurableLogError'
   }
 }
 

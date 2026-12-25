@@ -1,10 +1,29 @@
 /** Tool contribution changes and shared execution policy events. @module */
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { DispatchGuard } from '@deepseek-ai/dsh-llm'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { ToolExecution, ToolDispatchExecution, ToolExecutionResult, PreToolDecision, PostToolDecision } from './contracts.ts'
 import type { ToolsService } from './index.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
+    /**
+     * Observe a logged root call's reserved result identity before policy or dispatch.
+     * Capture synchronously; this notification grants no authority and is not a commit.
+     * Observer failures are contained. Effect owners must check their captured identity
+     * again at final admission; asynchronous observation cannot authorize a starter.
+     * @param reservation - frozen identity with the exact owning Agent, Session and call event.
+     * @mode emit
+     */
+    'tools/result-reserved'(
+      this: Scoped<ToolsService>,
+      reservation: Readonly<
+        { agent: Agent; session: Session; turn: number; step: number; callId: ToolCallId; callSeq: SessionSeq; messageId: MessageId }
+      >,
+    ): undefined
+
     /**
      * Allow, deny, cancel, or ask before dispatch. `next()` delegates to allow;
      * `cancel` selects the canonical pre-dispatch cancellation result, and missing
@@ -27,6 +46,16 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
      */
     'tools/execute'(this: Scoped<ToolsService>, exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>): Promise<ToolExecutionResult>
+    /**
+     * Collect final guards after around-dispatch wrappers and before the tool body.
+     * Every listener joins; final guards must invoke their starter synchronously once.
+     * Started bodies join before guard disposal, including when a guard throws afterward.
+     * Scope-filtered by the calling Agent, like tools/execute.
+     * @param exec - exact invocation with original caller cancellation retained.
+     * @param install - registers a guard only while listener collection is open.
+     * @mode parallel
+     */
+    'tools/dispatch-admission'(this: Scoped<ToolsService>, exec: ToolDispatchExecution, install: (guard: DispatchGuard) => void): void | Promise<void>
     /**
      * Accept, replace, enrich, or block a normalized dispatch result. `next()`
      * accepts it unchanged; thrown tools still reach this waterfall as errors. Async

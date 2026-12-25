@@ -4,6 +4,8 @@
  * @module @deepseek-ai/dsh-goal
  */
 
+import { freezeMessage } from '@deepseek-ai/dsh-llm'
+import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { GoalId } from './types.ts'
@@ -46,6 +48,8 @@ import type {
   GoalClearChangeMeta,
   GoalOperation,
   GoalSnapshotChangeMeta,
+  GoalToolCall, GoalAdmission, GoalDriver, GoalDriverRegistration, GoalAdmissionRegistration,
+  GoalDeliveryRequest, GoalDeliveryReceipt, GoalMutationReceipt,
 } from './domain.ts'
 
 export type * from './types.ts'
@@ -243,6 +247,94 @@ export class GoalService extends TypertRemoteService {
 
   private readonly resolved: ResolvedConfig
   private readonly runtimeStates = new WeakMap<Session, GoalRuntimeState>()
+
+  private readonly drivers = new Map<Agent, GoalDriver>()
+  private readonly admissions = new Map<Agent, GoalAdmission>()
+  private toolAction: { agent: Agent; call: GoalToolCall } | undefined
+
+  /** Attribute synchronous mutations to the exact initiating tool.
+   * @param agent - exact live owner.
+   * @param call - retained tool and root call IDs.
+   * @param invoke - synchronous goal mutation.
+   * @returns the unmodified mutation result.
+   */
+  fromTool<T>(agent: Agent, call: GoalToolCall, invoke: () => T): T {
+    this.assertLive(agent)
+    if (this.toolAction || this.driverAction) throw new GoalError('Goal mutation scope is already active', 'GOAL_ADMISSION_UNAVAILABLE')
+    this.toolAction = { agent, call: Object.freeze({ ...call }) }
+    try { return invoke() } finally { this.toolAction = undefined }
+  }
+
+  private driverAction: GoalDriver | undefined
+
+  /** Register the exact scheduler; the owner must close and join before disposal.
+   * @param agent - exact live owner.
+   * @param driver - scheduler implementation.
+   * @returns owned synchronous mutation scope and disposer.
+   */
+  attachDriver(agent: Agent, driver: GoalDriver): GoalDriverRegistration {
+    this.assertLive(agent)
+    if (this.drivers.has(agent)) throw new GoalError('Goal driver is already registered', 'GOAL_ADMISSION_UNAVAILABLE')
+    this.drivers.set(agent, driver)
+    return {
+      mutate: (invoke) => {
+        if (this.drivers.get(agent) !== driver || this.driverAction) throw new GoalError('Goal driver is unavailable', 'GOAL_ADMISSION_UNAVAILABLE')
+        this.driverAction = driver
+        try { return invoke() } finally { this.driverAction = undefined }
+      },
+      changed: () => this.admissions.get(agent)?.changed(),
+      dispose: () => {
+        if (this.drivers.get(agent) !== driver) return
+        this.admissions.get(agent)?.changed()
+        this.drivers.delete(agent)
+      },
+    }
+  }
+
+  /** Bind one managed owner to the current scheduler without adopting armed work.
+   * @param agent - exact live owner.
+   * @param admission - synchronous mutation and joined delivery accounting.
+   * @returns retained scheduler and attachment disposer.
+   */
+  attachAdmission(agent: Agent, admission: GoalAdmission): GoalAdmissionRegistration {
+    this.assertLive(agent)
+    const driver = this.drivers.get(agent)
+    if (!driver || this.admissions.has(agent) || this.get(agent)?.activation === 'armed') {
+      throw new GoalError('Goal admission requires a disarmed owning driver', 'GOAL_ADMISSION_UNAVAILABLE')
+    }
+    driver.begin()
+    this.admissions.set(agent, admission)
+    return { driver, assertCurrent: () => {
+      this.assertLive(agent)
+      if (this.drivers.get(agent) !== driver || this.admissions.get(agent) !== admission) {
+        throw new GoalError('Goal registration changed', 'GOAL_ADMISSION_UNAVAILABLE')
+      }
+    }, dispose: () => {
+      if (this.admissions.get(agent) !== admission) return
+      if (!driver.settled()) throw new GoalError('Goal scheduler has not joined', 'GOAL_ADMISSION_UNAVAILABLE')
+      driver.release()
+      this.admissions.delete(agent)
+    } }
+  }
+
+  /** Publish a pre-created round or deferred tool context through current admission.
+   * @param agent - exact live owner.
+   * @param input - complete message and exact revision/cause.
+   * @param publish - synchronous one-shot input submission.
+   * @returns publication decision; durability is accounted separately.
+   */
+  deliver(agent: Agent, input: GoalDeliveryRequest, publish: (message: UserMessage) => void): Promise<GoalDeliveryReceipt> {
+    this.assertLive(agent)
+    if (input.agent !== agent || input.session !== agent.session
+      || (input.kind === 'round' && this.drivers.get(agent) !== input.driver)) {
+      throw new GoalError('Goal delivery owner changed', 'GOAL_ADMISSION_UNAVAILABLE')
+    }
+    const request = Object.freeze({ ...input, ref: Object.freeze({ ...input.ref }), message: freezeMessage(input.message) })
+    const admission = this.admissions.get(agent)
+    if (admission) return admission.deliver(request, publish)
+    publish(request.message)
+    return Promise.resolve(Object.freeze({ request, state: 'accepted' }))
+  }
 
   private goalProjectionHandle!: ProjectionHandle<GoalProjectionState>
 
@@ -499,6 +591,8 @@ export class GoalService extends TypertRemoteService {
     const runtime = this.runtimeState(session)
     if (runtime.activation === activation) return
     runtime.activation = activation
+    const agent = this.ctx.agents.get(session.id)
+    if (agent?.session === session) this.admissions.get(agent)?.changed()
     const state = this.goalProjectionHandle.stateOf(session)
     if (state.failure !== null) return
     const goal = this.view(state.current, runtime)
@@ -608,14 +702,30 @@ export class GoalService extends TypertRemoteService {
   /** Commit one mutation into the goal log and live event stream. */
   private commit(agent: Agent, runtime: GoalRuntimeState, change: GoalChangeMeta, activation: GoalActivation): void {
     const ref = goalChangeRef(change)
-    runtime.pendingActivation = { offset: agent.session.seq, activation }
-    try {
-      const event = agent.session.append('goal/change', change)
-      /* v8 ignore next -- Session.append returns the event committed at the pre-append seq. */
-      if (SessionSeq(runtime.pendingActivation.offset) === event.seq) runtime.activation = activation
-    } finally {
-      runtime.pendingActivation = undefined
+    const admission = this.admissions.get(agent)
+    const previous = this.get(agent)
+    const request = Object.freeze({ agent, session: agent.session,
+      ...previous === undefined ? {} : { previous }, change: structuredClone(change), activation,
+      ...this.driverAction === undefined ? {} : { driver: this.driverAction },
+      ...this.toolAction?.agent !== agent ? {} : { toolCall: this.toolAction.call } })
+    let entered = false, accepting = true
+    let committed: GoalMutationReceipt | undefined
+    const commit = (): GoalMutationReceipt => {
+      if (!accepting || entered) throw new GoalError('Goal mutation callback is closed', 'GOAL_ADMISSION_UNAVAILABLE')
+      entered = true
+      this.assertLive(agent)
+      runtime.pendingActivation = { offset: agent.session.seq, activation }
+      try {
+        const event = agent.session.append('goal/change', change)
+        if (SessionSeq(runtime.pendingActivation.offset) === event.seq) runtime.activation = activation
+        committed = Object.freeze({ event })
+        return committed
+      } finally { runtime.pendingActivation = undefined }
     }
+    try {
+      const result = admission ? admission.mutate(request, commit) : commit()
+      if (!entered || result !== committed) throw new GoalError('Goal mutation was not committed exactly once', 'GOAL_ADMISSION_UNAVAILABLE')
+    } finally { accepting = false }
     const goal = this.view(this.state(agent.session), runtime)
     const notification: GoalChanged = {
       operation: change.operation,

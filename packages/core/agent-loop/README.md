@@ -53,6 +53,8 @@ Each step sends derived Session history and its visible tool schemas. System mes
 
 -----
 
+Live step recovery retains the reserved message ID for each started root tool call, including when the result append failed before commit. A result already committed before an exception is not appended again. The reservation belongs to the exact Agent, Session, turn and step; conflicting reservations refuse recovery. Calls with no live reservation and crash restoration keep their existing conservative repair identities. A live reservation alone is neither a durable result nor evidence that the tool had no effects.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

@@ -33,8 +33,14 @@
   en: 5a6743f132500640
   zh: d302bb848dbf20db
 /deepseek-ai-dsh-session-persistence-jsonl/use-this-package/reading-the-logs:
-  en: c9aff3ce6e32f790
-  zh: 1748bb565a366db6
+  en: c220b3758e5c5ad4
+  zh: 8e59c8a606844c83
+/deepseek-ai-dsh-session-persistence-jsonl/use-this-package/exact-live-durability-receipts:
+  en: cb992cc8878f6bcc
+  zh: e04e07956a502a15
+/deepseek-ai-dsh-session-persistence-jsonl/use-this-package/bounded-original-row-scans:
+  en: 2aaffbb5e43f4336
+  zh: 786237e42a2d2ad6
 /deepseek-ai-dsh-session-persistence-jsonl/understand-the-implementation:
   en: a35407bb25671e7e
   zh: 6a00f9510c85adcb

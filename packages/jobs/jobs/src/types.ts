@@ -286,6 +286,8 @@ export type JobEvent =
      * aborted before the settlement does not count.
      */
     readonly awaited: boolean
+    /** Managed completion belongs exclusively to the retained joined controller, including refusal. */
+    readonly completion?: 'managed'
   }
   | {
     readonly type: 'output'

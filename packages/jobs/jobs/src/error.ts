@@ -10,6 +10,10 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
  * - `JOB_FOREIGN_SESSION` — the job belongs to another Session.
  * - `JOB_OWNER_NOT_LIVE` — the owning Agent is no longer live.
  * - `JOB_OWNER_REGISTRY_UNAVAILABLE` — a job names an owner, but the composition has no Agent registry to resolve it.
+ * - `JOB_ADMISSION_UNAVAILABLE` — this provider does not implement awaited admission.
+ * - `JOB_ADMISSION_REQUIRED` — synchronous start would bypass an attached owner admission.
+ * - `JOB_ADMISSION_REFUSED` — admission, current ownership or the one-use starter was refused.
+ * - `JOB_START_UNKNOWN` — the starter was entered, so effects may have occurred; do not resend.
  * - `JOB_LIMIT_REACHED` — the registry's configured job limit is reached.
  */
 export const JOB_ERROR_CODES = [
@@ -19,6 +23,10 @@ export const JOB_ERROR_CODES = [
   'JOB_OWNER_NOT_LIVE',
   'JOB_OWNER_REGISTRY_UNAVAILABLE',
   'JOB_LIMIT_REACHED',
+  'JOB_ADMISSION_UNAVAILABLE',
+  'JOB_ADMISSION_REQUIRED',
+  'JOB_ADMISSION_REFUSED',
+  'JOB_START_UNKNOWN',
 ] as const
 
 /** One code from {@link JOB_ERROR_CODES}. */
@@ -27,15 +35,18 @@ export type JobErrorCode = typeof JOB_ERROR_CODES[number]
 /** Background-job failure carrying a stable {@link JobErrorCode}. */
 export class JobError extends HarnessError {
   override readonly code: JobErrorCode
+  /** Only registry-classified ordinary preflight refusal permits foreground fallback. */
+  readonly ordinaryNoEffect: boolean
 
   /**
    * @param message - names the job operation and the safe next step.
    * @param code - the failure class consumers route on.
    * @param options - standard `cause` chaining.
    */
-  constructor(message: string, code: JobErrorCode, options?: ErrorOptions) {
+  constructor(message: string, code: JobErrorCode, options?: ErrorOptions & { ordinaryNoEffect?: boolean }) {
     super(message, code, options)
     this.name = 'JobError'
     this.code = code
+    this.ordinaryNoEffect = options?.ordinaryNoEffect === true
   }
 }

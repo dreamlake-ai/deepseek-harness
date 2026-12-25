@@ -312,3 +312,15 @@ describe('Session Controller access', () => {
     })
   })
 })
+
+it('refuses managed admission even when a non-owner has an explicit Session action grant', async () => {
+  const { ctx, shared } = await harness()
+  await ctx.plugin(TypertGatewayService)
+  guestPolicy(ctx, { role: { name: 'test:managed-request', resource: 'session', actions: ['session/commandOpen', 'session/commandStatus'] }, resource: { kind: 'session', id: SHARED } })
+  const ref = { version: 1, commandId: 'guest', requestId: 'guest', attemptId: 'guest', launchId: 'guest' }
+  const before = shared.session.seq
+  await expect(guestCall(ctx, 'commandOpen', { request: { sessionId: SHARED, ref, deadlineAt: Date.now() + 10000, content: [{ type: 'text', text: 'refused' }] } })).rejects.toMatchObject({ code: 'session/managed-authority' })
+  await expect(guestCall(ctx, 'commandStatus', { request: { sessionId: SHARED, ref } })).rejects.toMatchObject({ code: 'session/managed-authority' })
+  expect(shared.session.seq).toBe(before)
+  expect(shared.inbox.nextTurn).toHaveLength(0)
+})

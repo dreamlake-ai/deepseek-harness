@@ -10,9 +10,11 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { JobError } from './error.ts'
+import type { SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import { installJobArchiveAdmission } from './archive-admission.ts'
-import type { JobEvents, JobId, JobOutputRead, JobRead, JobSpec, JobView } from './types.ts'
+import type { JobToolCall, JobOutcome, JobSettleCause, JobEvents, JobId, JobOutputRead, JobRead, JobSpec, JobView } from './types.ts'
 
 export { JobId } from './brand.ts'
 export { JOB_ERROR_CODES, JobError, type JobErrorCode } from './error.ts'
@@ -114,6 +116,56 @@ export abstract class JobRegistry extends Service {
   abstract start(spec: JobSpec): JobId
 
   /**
+   * Register exact-owner admission. Providers without this capability refuse;
+   * synchronous start must refuse this owner until joined detachment.
+   * @param owner - exact live Agent, not only its Session id.
+   * @param admission - trusted durable admission and resource-accounting port.
+   * @returns effect-scoped disposer; pending or unjoined work keeps refusal active.
+   */
+  attachAdmission(owner: Agent, admission: JobAdmission): () => void {
+    void owner; void admission
+    throw new JobError('job admission is unsupported by this provider', 'JOB_ADMISSION_UNAVAILABLE')
+  }
+
+  /**
+   * Reserve identity before awaited admission, then revalidate and invoke one
+   * synchronous starter. Never retry after an unknown startup outcome.
+   * @param spec - immutable registration inputs and deferred synchronous producer.
+   * @param signal - cancellation checked after awaits and before starting work.
+   * @returns the issued job id after admission and registration.
+   */
+  startAdmitted(spec: JobSpec, signal?: AbortSignal): Promise<JobId> {
+    void spec; void signal
+    return Promise.reject(new JobError('job admission is unsupported by this provider', 'JOB_ADMISSION_UNAVAILABLE'))
+  }
+
+  /**
+   * Publish a retained completion through its exact original admission owner.
+   * @param id - registry-issued job identity.
+   * @param owner - original Agent object.
+   * @param message - input with the preissued completion identity.
+   * @param publish - synchronous insertion of the supplied immutable message.
+   * @returns retained publication receipt, never model-consumption evidence.
+   */
+  publishCompletion(id: JobId, owner: Agent, message: UserMessage,
+    publish: (canonicalMessage: UserMessage) => void): Promise<CompletionReceipt> {
+    void id; void owner; void message; void publish
+    return Promise.reject(new JobError('completion admission is unsupported', 'JOB_ADMISSION_UNAVAILABLE'))
+  }
+
+  /**
+   * Register collection without waiting for the current tool to publish its result.
+   * @param id - registry-issued job identity.
+   * @param owner - original Agent object.
+   * @param toolCall - actual current root tool call.
+   * @returns a ticket joined by the registry, not by the tool body.
+   */
+  trackCollection(id: JobId, owner: Agent, toolCall: Readonly<JobToolCall>): CompletionTicket {
+    void id; void owner; void toolCall
+    throw new JobError('completion admission is unsupported', 'JOB_ADMISSION_UNAVAILABLE')
+  }
+
+  /**
    * List caller-owned and unowned jobs in registration order.
    * @param caller - reading session; omission sees only unowned jobs.
    * @returns fresh projections.
@@ -200,9 +252,98 @@ export abstract class JobRegistry extends Service {
    * owners its registering context's scope covers, and {@link start} refuses an
    * owner no attached controller serves.
    * @param name - diagnostic label; duplicate names remain independent.
+   * @param completion - optional joined completion port required for managed owners.
    * @returns disposer that detaches this controller.
    */
-  abstract attachController(name: string): () => void
+  abstract attachController(name: string, completion?: JobCompletionController): () => void
+}
+
+/** Registry-issued identity captured before admission awaits. */
+export interface JobAdmissionRequest {
+  readonly id: JobId
+  readonly owner: import('@deepseek-ai/dsh-agent').Agent
+  readonly toolCall?: Readonly<JobToolCall>
+  readonly signal?: AbortSignal
+  /** Preissued completion input, retained before producer admission. */
+  readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id']
+  /** Registry-owned controller join; admission and tool bodies must not await it. */
+  readonly completion: CompletionTicket
+}
+
+/** Actual resource lifetime, independent of forced terminal registry projections. */
+export interface JobExecution {
+  readonly id: JobId
+  /** Resolves only after raw producer completion, final pump drain and lifecycle recording; rejects on uncertain accounting. */
+  readonly joined: Promise<JobOutcome>
+  /** Signal the captured producer, including after a forced terminal projection. */
+  cancel(reason?: string): void
+}
+
+/** Completion of the synchronous admission gate, not completion of the producer. */
+export type JobAdmissionOutcome =
+  | { readonly state: 'not-started' }
+  | { readonly state: 'started'; readonly execution: JobExecution }
+  | { readonly state: 'unknown'; readonly execution?: JobExecution }
+
+/** One admission decision, usable only during the registry's synchronous dispatch call. */
+export interface JobAdmissionPermit {
+  /** Invoke the registry starter exactly once, synchronously, and return its exact id. */
+  run(start: () => JobId): JobId
+  /** Retain started work and join it even when dispatch threw after startup; must not throw. */
+  complete(outcome: JobAdmissionOutcome): void
+}
+
+/** Exact-owner admission port; observers of registered jobs cannot substitute for it. */
+export interface JobAdmission {
+  /** Obtain durable authority before returning a one-use synchronous starter gate. */
+  admit(request: JobAdmissionRequest): Promise<JobAdmissionPermit>
+  /** Close admission on controller failure; retain unresolved evidence without appending or dispatching. */
+  refuseCompletion(request: JobCompletionRequest): CompletionReceipt
+  /** Publish the immutable preissued input at most once after current durable authority. */
+  publishCompletion(request: JobCompletionRequest, message: import('@deepseek-ai/dsh-session').UserMessage,
+    publish: (canonicalMessage: import('@deepseek-ai/dsh-session').UserMessage) => void): Promise<CompletionReceipt>
+  /** Register exact collector identity without awaiting the tool's future result. */
+  trackCollection(request: JobCompletionRequest, toolCall: Readonly<JobToolCall>): CompletionTicket
+}
+
+/** Exact retained owner and preissued completion identity. */
+export interface JobCompletionRequest {
+  readonly id: JobId
+  readonly owner: import('@deepseek-ai/dsh-agent').Agent
+  readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id']
+}
+
+/** Owning publication/accounting evidence; never a claim of model consumption. */
+export type CompletionReceipt =
+  | { readonly state: 'durable'
+    readonly id: JobId
+    readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id']
+    readonly disposition: 'published' | 'collected' | 'canceled'
+    readonly evidenceSeq: import('@deepseek-ai/dsh-session').SessionSeq
+    readonly throughSeq: import('@deepseek-ai/dsh-session').SessionSeq }
+  | { readonly state: 'ordinary'
+    readonly id: JobId
+    readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id']
+    readonly disposition: 'published' | 'suppressed' }
+  | { readonly state: 'unresolved'
+    readonly id: JobId
+    readonly completionMessageId: import('@deepseek-ai/dsh-session').UserMessage['id'] }
+
+/**
+ * Nonblocking collection or controller-join registration. Tool bodies must not
+ * await their own result; admission callers join the controller ticket only
+ * after raw work and its decision, including exact retained receipt validation.
+ */
+export interface CompletionTicket {
+  readonly receipt: Promise<CompletionReceipt>
+}
+
+/** Direct joined controller port, separate from contained event observers. */
+export interface JobCompletionController {
+  /** Capture a completion synchronously and return its independently joined decision. */
+  enqueue(request: JobCompletionRequest & { readonly job: JobView; readonly cause: JobSettleCause }): Promise<CompletionReceipt>
+  /** Close admission and join every captured completion. */
+  close(): Promise<void>
 }
 
 export default JobRegistry

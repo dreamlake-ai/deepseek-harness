@@ -7,12 +7,12 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { boundContextSummary, createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
+import { boundContextSummary, createUserMessage, freezeMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed, MessageId } from '@deepseek-ai/dsh-llm'
 import { TextRetainer } from '@deepseek-ai/dsh-output-retention'
-import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
+import { defineTool, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
-import type { JobId } from '@deepseek-ai/dsh-jobs'
+import type { CompletionReceipt, JobCompletionController, JobId } from '@deepseek-ai/dsh-jobs'
 import type { JobEvent, JobView, JobRead } from '@deepseek-ai/dsh-jobs'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -306,7 +306,38 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   // Producers may start work only while a controller is attached.
-  ctx.jobs.attachController('tool-jobs')
+  const managed = new Set<JobId>()
+  let completionClosing = false
+  let tail: Promise<void> = Promise.resolve()
+  const tickets = new Set<Promise<CompletionReceipt>>()
+  const completion: JobCompletionController = {
+    enqueue(request) {
+      managed.add(request.id)
+      const unresolved: CompletionReceipt = Object.freeze({ state: 'unresolved', id: request.id,
+        completionMessageId: request.completionMessageId })
+      if (completionClosing || tickets.size >= 2048) return Promise.resolve(unresolved)
+      const ticket = tail.then(async () => {
+        const message = freezeMessage({ role: 'user', id: request.completionMessageId,
+          content: [{ type: 'text', text: fitCompletionNotice(request.job) }],
+          source: { kind: 'tool-jobs', form: 'notice', summary: completionSummary(request.job) } })
+        return ctx.jobs.publishCompletion(request.id, request.owner, message, (canonical) => {
+          if (completionClosing || request.cause === 'teardown' || ctx.get('agents')?.get(request.owner.id) !== request.owner) {
+            throw new ToolContextUnavailableError('completion controller no longer serves the original owner')
+          }
+          pending.set(request.id, { owner: request.owner.id, messageId: canonical.id, inline: false })
+          const spent = spentWakes.get(request.owner) ?? 0
+          if (delivery === 'wakeup' && request.owner.status === 'idle' && (wakeBudget === undefined || spent < wakeBudget)) {
+            spentWakes.set(request.owner, spent + 1); request.owner.followup(canonical)
+          } else request.owner.inject(canonical)
+        })
+      }).catch(() => unresolved)
+      tickets.add(ticket)
+      tail = ticket.then(() => { tickets.delete(ticket); if (!managed.has(request.id)) pending.delete(request.id) })
+      return ticket
+    },
+    async close() { completionClosing = true; await Promise.all([...tickets]) },
+  }
+  ctx.jobs.attachController('tool-jobs', completion)
 
   // Cross-call guidance follows the filesystem sections and precedes product sections.
   ctx.systemPrompt.section({
@@ -401,11 +432,12 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.jobs.events.subscribe({ owners: 'scope' }, (event) => {
     if (event.type === 'removed') {
+      managed.delete(event.job.id)
       killedByModel.delete(event.job.id)
       pending.delete(event.job.id)
       return
     }
-    if (event.type !== 'settled') return
+    if (event.type !== 'settled' || event.completion === 'managed' || managed.has(event.job.id)) return
     // The model's own kill result and a live waiter's collection both deliver
     // this settlement; only a settlement no caller collected is held for a
     // released read that has not committed yet. Holding an already-delivered
@@ -505,11 +537,12 @@ export function apply(ctx: Context, config: Config): void {
             unsubscribe()
           }
         }
+        if (agent) jobs.trackCollection(id, agent, { callId: exec.callId, rootCallId: exec.rootCallId })
         const body = readBody(jobs.read(id, exec.agent?.id))
         // This result carries any settlement the released wait suppressed.
         if (releasedBy !== undefined) suppressedSettlements.delete(id)
         const notice = pending.get(id)
-        if (notice !== undefined) {
+        if (notice !== undefined && !managed.has(id)) {
           pending.delete(id)
           // This result covers everything the pending notice reports.
           ctx.get('agents')?.get(notice.owner)?.inbox.remove(notice.messageId)
@@ -583,6 +616,7 @@ export function apply(ctx: Context, config: Config): void {
     execute(args, exec) {
       const id = validateJobId(args.job_id)
       const jobs = ctx.jobs
+      if (exec.agent) jobs.trackCollection(id, exec.agent, { callId: exec.callId, rootCallId: exec.rootCallId })
       const result = jobs.kill(id, exec.agent?.id, args.reason)
       // The model's own kill is its delivery: the settlement notice would only
       // repeat what this tool result already said.

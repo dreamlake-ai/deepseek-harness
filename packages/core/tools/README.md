@@ -106,6 +106,15 @@ A tool can retain pure `presentCall()` and `presentResult()` methods for Host-lo
 
 -----
 
+<a id="final-body-admission"></a>
+### Final body admission
+
+`tools/dispatch-admission` collects final guards after `tools/execute` wrappers, using the same Agent scope filter. It uses the [synchronous starter and cleanup rules](../../llm/llm/README.md#final-dispatch-admission) of `LlmRuntime.createDispatchAdmission()`. With no listener the ordinary body runs unchanged. Caller and guard cancellation are combined before the body; a refusal before startup invokes no tool and cancellation reports `ABORTED_BEFORE_DISPATCH`.
+
+The pipeline marks a body invoked only inside the actual starter and retains its promise independently of the guard's return. A guard that throws after startup cancels and joins that body before guard disposal; it never reports that no effect occurred. Cancellation after startup retains `ABORTED`, and other errors retain their existing classification. Post-execution policy still receives the settled result. These checks do not attribute jobs, goals, children or detached work to a managed command.
+
+A logged root call reserves its result message identity before policy or dispatch. `tools/result-reserved` is a synchronous capture-only notification, not authorization or a committed result. The final immutable tool message keeps that ID and is committed in model order. Observers that need effect authority must verify the captured identity at their final admission; asynchronous or throwing observers cannot veto or authorize the call.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
@@ -116,7 +125,7 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-The registry holds typed `ToolDefinition`s in scoped layers and projects them onto the model-facing `ToolSchema` set at request time — `output`, `execute`, `finalizeContent`, `timeoutMs`, `host`, and presentation callbacks never leak onto the wire. Built-in registries reuse the shared pipeline: `tools/pre-execute` (extensible allow/deny/ask) → registered monotonic guards → `tools/execute` (around-dispatch wrappers) → `tools/post-execute` (inspect/replace, attach context) → definition-owned `finalizeContent` → the observe-only `tools/result` event. Only the `tools/execute` view may replace the required signal, and the registry re-fuses the caller signal before the body.
+The registry holds typed `ToolDefinition`s in scoped layers and projects them onto the model-facing `ToolSchema` set at request time — `output`, `execute`, `finalizeContent`, `timeoutMs`, `host`, and presentation callbacks never leak onto the wire. Built-in registries reuse the shared pipeline: `tools/pre-execute` (extensible allow/deny/ask) → registered monotonic guards → `tools/execute` (around-dispatch wrappers) → `tools/dispatch-admission` (final synchronous starter guards) → tool body → `tools/post-execute` (inspect/replace, attach context) → definition-owned `finalizeContent` → the observe-only `tools/result` event. Only the `tools/execute` view may replace the required signal, and the registry re-fuses the caller signal before the body.
 
 ### Source map
 

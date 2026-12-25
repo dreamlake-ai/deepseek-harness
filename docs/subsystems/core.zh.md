@@ -1190,6 +1190,34 @@ Types: [Scoped](scope.zh.md)
 
 Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
 
+<a id="agentruntime-context-admission--waterfall"></a>
+
+#### `agent/runtime-context-admission` — waterfall
+
+Admit each exact final prepared step message immediately before append. Calling and awaiting next() permits this one message; rejection or not delegating refuses the request. install() adds a synchronous authority check executed immediately before the driver appends after all listeners. A thenable check result refuses append and its rejection is observed. The message may be an already claimed input or prepared context; this does not claim another inbox input or create a new turn. Scoped listeners must retain authority across awaits. The driver checks its turn and signal again at append. With no listener it keeps the ordinary append behavior. Message source tags confer no authority.
+
+```ts cordis-catalog
+/**
+ * Admit each exact final prepared step message immediately before append.
+ * Calling and awaiting next() permits this one message; rejection or not
+ * delegating refuses the request. install() adds a synchronous authority
+ * check executed immediately before the driver appends after all listeners.
+ * A thenable check result refuses append and its rejection is observed.
+ * The message may be an already claimed input or prepared context; this
+ * does not claim another inbox input or create a new turn.
+ * Scoped listeners must retain authority across awaits. The driver checks
+ * its turn and signal again at append. With no listener it keeps
+ * the ordinary append behavior. Message source tags confer no authority.
+ * @param payload - Exact message, active step and synchronous authority registration.
+ * @mode waterfall
+ */
+'agent/runtime-context-admission'(this: Scoped<Agent>, payload: { agent: Agent; message: UserMessage; turn: number; step: number; signal: AbortSignal; install: (check: () => void) => void }, next: () => Promise<void>): Promise<void>
+```
+
+Types: [Scoped](scope.zh.md) · [UserMessage](session.zh.md)
+
+Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
+
 <a id="agentstatus--emit"></a>
 
 #### `agent/status` — emit

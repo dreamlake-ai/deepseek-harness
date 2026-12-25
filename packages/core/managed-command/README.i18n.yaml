@@ -1,0 +1,49 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/core/managed-command/README.md
+/:
+  en: 5d4900df5ad5f0e6
+  zh: 5b930e7856396584
+/deepseek-ai-dsh-managed-command:
+  en: e82e16c38e5bbbfd
+  zh: e1516cfda6f2a23b
+/deepseek-ai-dsh-managed-command/summary:
+  en: 838da57dc42aa4ae
+  zh: fc94bfcc5b3b95be
+/deepseek-ai-dsh-managed-command/table-of-contents:
+  en: 139b65e353488613
+  zh: 3dec6f7c16b8cc7b
+/deepseek-ai-dsh-managed-command/use-this-package:
+  en: 68f25f81bc8ee93a
+  zh: abd5c625a44aa548
+/deepseek-ai-dsh-managed-command/recover-exact-records:
+  en: 94f9aafc292729e2
+  zh: fde665920296b447
+/deepseek-ai-dsh-managed-command/owning-persistence:
+  en: 9a0c24d3032e5a80
+  zh: 39b5cc79c80b4467
+/deepseek-ai-dsh-managed-command/create-the-root-journal:
+  en: 91b0efc83094abd0
+  zh: 778ebd1270741c67
+/deepseek-ai-dsh-managed-command/attach-a-foreground-agent:
+  en: 8d326bba9cb4d7b2
+  zh: 00b5d49fa0ea8e00
+/deepseek-ai-dsh-managed-command/attach-a-foreground-agent/direct-child-agents:
+  en: 87a7b7dd2dad71c7
+  zh: 6bf75f88a02d6a7b
+/deepseek-ai-dsh-managed-command/attach-a-foreground-agent/root-jobs-and-completion-inputs:
+  en: fd15cc4c4769d899
+  zh: 2f732e7919e26129
+/deepseek-ai-dsh-managed-command/model-experience:
+  en: 00406e60a20ff8dd
+  zh: 5a9d47c5ee979081
+/deepseek-ai-dsh-managed-command/model-experience/kv-cache-effect:
+  en: 419208994970d3b2
+  zh: e886854a14786c08
+/deepseek-ai-dsh-managed-command/known-limitations-and-deferred-work:
+  en: 52d41164a73d3aa4
+  zh: a662318c042088ac
+/deepseek-ai-dsh-managed-command/known-limitations-and-deferred-work/dev-note:
+  en: b836f01bd0bceb4a
+  zh: 967257a948997873

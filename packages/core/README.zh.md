@@ -28,6 +28,7 @@ kind: "package-group"
 | [`session/`](session/README.zh.md) | 会话定义：事件与 header 类型、`Session` 与 `SessionStore` 接口、类型守卫、校验器和纯函数 | 库，不使用 ctx key |
 | [`session-data/`](session-data/README.zh.md) | 会话数据层：只读与可写会话视图、增量状态映射以及抽象数据服务 | `ctx.sessionData` |
 | [`session-store/`](session-store/README.zh.md) | 会话存储：创建、fork 并刷新实时会话；每个 agent 的历史均派生自这些会话的仅追加事件日志 | `ctx.sessions` |
+| [`managed-command/`](managed-command/README.zh.md) | 可选的有界命令记账、确切写入器确认与根任务完成等待 | library — no ctx key |
 | [`system-prompt/`](system-prompt/README.zh.md) | 由有序段、工具 schema 与变量进行的系统提示词组装 | `ctx.systemPrompt` |
 | [`tools/`](tools/README.zh.md) | 供循环分发使用的工具注册表与带防护机制的执行流水线 | `ctx.tools` |
 | [`tool-registry-native/`](tool-registry-native/README.zh.md) | 原生根工具注册表：带作用域工具与有界批次执行的直接函数调用 | 注册根到 `ctx.tools` |

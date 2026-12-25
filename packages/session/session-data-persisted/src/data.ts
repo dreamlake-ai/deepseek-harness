@@ -57,8 +57,9 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
    * Session enters the store. Live events committed after entry are stored by
    * the persistence backend's `session/event` listener through the same
    * handle, so flushing after entry can append that batch a second time.
+   * Then awaits the handle durability barrier, even when there is no suffix.
    * Does nothing without a handle.
-   * @returns a promise that settles after the buffered prefix reaches the handle.
+   * @returns a promise that settles after the buffered prefix and barrier persist.
    */
   override flush(): Promise<void> {
     const handle = this.handle
@@ -68,6 +69,7 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
       const suffix = this.snapshotEvents(SessionLogOffset(this.storedCount))
       if (suffix.length > 0) await handle.append(suffix)
       this.storedCount += suffix.length
+      await handle.flush()
     })
   }
 

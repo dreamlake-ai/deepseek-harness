@@ -656,3 +656,54 @@ declare module '@deepseek-ai/cordis' {
 
 /** JSON-compatible projection value accepted by list consumers. */
 export type SessionProjectionValue = JsonValue
+
+/** Exact managed reservation; authority comes from the authenticated Remote peer. */
+export interface SessionCommandAddress {
+  readonly sessionId: SessionId
+  readonly ref: import('@deepseek-ai/dsh-managed-command/wire').CommandRef
+}
+/** New managed input; the Host allocates the immutable message identity. */
+export interface SessionCommandOpenRequest extends SessionCommandAddress {
+  readonly deadlineAt: number
+  readonly content: readonly PromptContentPart[]
+  readonly clientTimeZone?: string
+}
+/** Admission acknowledgement, not evidence that model or tool work finished. */
+export type SessionCommandOpenValue =
+  | { readonly opened: true; readonly ref: import('@deepseek-ai/dsh-managed-command/wire').CommandRef; readonly messageId: MessageId }
+  | { readonly opened: false; readonly code: import('@deepseek-ai/dsh-managed-command/wire').OpenRefusal }
+/** Exact pending permit answer from the reservation's owning connection. */
+export interface SessionCommandPermitRequest {
+  readonly sessionId: SessionId
+  readonly answer: import('@deepseek-ai/dsh-managed-command/wire').PermitAnswer
+}
+/** Explicit stop identity; disconnect never implies a durable cut. */
+export interface SessionCommandStopRequest {
+  readonly sessionId: SessionId
+  readonly request: import('@deepseek-ai/dsh-managed-command/wire').StopCommandRequest
+}
+/** Existing ledger stop state, with a result only when available. */
+export interface SessionCommandStopValue {
+  readonly state: import('@deepseek-ai/dsh-managed-command/wire').StopState
+  readonly result?: import('@deepseek-ai/dsh-managed-command/wire').ManagedCommandResult
+}
+/** Bounded control stream; Session events carry content separately. */
+export type SessionCommandFrame =
+  | ({ readonly kind: 'ready' } & SessionCommandAddress)
+  | { readonly kind: 'permit'; readonly sessionId: SessionId; readonly request: import('@deepseek-ai/dsh-managed-command/wire').PermitIdentity }
+  | ({ readonly kind: 'result'; readonly result: import('@deepseek-ai/dsh-managed-command/wire').ManagedCommandResult } & SessionCommandAddress)
+/** Observational status. Unknown never establishes absence of prior effects. */
+export type SessionCommandStatus =
+  | ({ readonly state: 'live'; readonly phase: import('@deepseek-ai/dsh-managed-command/wire').CommandPhase; readonly poisoned: boolean } & SessionCommandAddress)
+  | ({ readonly state: 'result'; readonly result: import('@deepseek-ai/dsh-managed-command/wire').ManagedCommandResult } & SessionCommandAddress)
+  | { readonly state: 'recorded'; readonly sessionId: SessionId; readonly prior: import('@deepseek-ai/dsh-managed-command/wire').PriorCommandState; readonly verification: 'root-log-only' }
+  | { readonly state: 'unknown'; readonly sessionId: SessionId; readonly reason: 'not-retained' | 'unavailable' }
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface RemoteErrorDetailsMap {
+    /** No current authenticated owner or exact managed connection. */
+    'session/managed-authority': {}
+    /** Managed reservation or retained uncertainty prevents ordinary mutation. */
+    'session/managed-unavailable': {}
+  }
+}

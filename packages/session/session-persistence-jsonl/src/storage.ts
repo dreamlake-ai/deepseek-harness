@@ -12,12 +12,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { errorChain } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import {
   assertContiguous,
   SessionAlreadyExistsError,
   materializeAppendBatch,
   SessionAlreadyOwnedError,
+  SessionDurableLogError,
   SessionHandleClosedError,
   SessionPersistenceNotFoundError,
   type SessionPersistenceRevision,
@@ -26,12 +27,15 @@ import {
 import type {
   SessionAccess,
   SessionDeletionReservation,
+  SessionDurableAck,
+  SessionDurableLog,
   SessionHandle,
   SessionHandleAppendOptions,
   SessionHandleFlushOptions,
   SessionHandleReadOptions,
   SessionHandleReadResult,
 } from '@deepseek-ai/dsh-session-persistence'
+import { eventLine } from './format.ts'
 import type { SessionWriteLease } from './lease.ts'
 
 /** Maximum intentional wait before a routed live session batch starts writing. */
@@ -52,6 +56,8 @@ export interface JsonlHandleStorage {
   truncateTornTail(header: SessionHeader, truncateTo: number): Promise<void>
   /** Resolve the current-generation artifact path, or `undefined` when absent. */
   resolveCurrentLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined>
+  /** Read a bounded unchanged current artifact through a previously acknowledged sequence. */
+  durableEntries(id: SessionId, through: number, signal?: AbortSignal): AsyncIterable<Uint8Array>
   /** Read and validate the stored log at `path`, including its established event aliasing state. */
   readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<SessionHandleReadResult>
   /** Whether the id is still a created-but-unmaterialized session here. */
@@ -78,6 +84,13 @@ export interface StorageHandleState {
   primed?: SessionHandleReadResult | undefined
 }
 
+/** One unbroken run of events routed live to a writer, each exactly one seq after the previous. */
+interface LiveRange {
+  readonly fromSeq: SessionSeq
+  /** The latest routed event: the Session's own committed object, not the buffered copy. */
+  last: SessionEvent
+}
+
 /**
  * The JSONL session handle. Mutations serialize on a per-handle promise
  * chain; reads re-scan the artifact on demand and never observe a shorter log
@@ -86,14 +99,24 @@ export interface StorageHandleState {
  */
 export class JsonlSessionHandle implements SessionHandle {
   private chain: Promise<unknown> = Promise.resolve()
+  /** Every queued mutation invalidates an in-progress recovery scan, including no-op barriers. */
+  private mutationEpoch = 0n
+  private pendingMutations = 0
+  /** A rejected mutation cannot be converted into recovery evidence by a later successful barrier. */
+  private rejectedMutation = false
   private closing: Promise<void> | undefined
   private observedLength = 0
+  private acknowledged: { readonly range: LiveRange; readonly through: SessionSeq } | undefined
   /** Routed live events awaiting their batching deadline (persistence-owned copies). */
   private buffered: SessionEvent[] = []
   private batchTimer: ReturnType<typeof setTimeout> | undefined
   /** Set when a drain failed; the automatic timer stays quiet until the next drain. */
   private drainPaused = false
   private draining: Promise<void> | undefined
+  /** The Session object routed here; `'conflict'` once a second object with this id is routed. */
+  private source: Session | 'conflict' | undefined
+  /** Current live-routed run; an explicit append that reaches it ends it. */
+  private live: LiveRange | undefined
 
   constructor(
     private readonly storage: JsonlHandleStorage,
@@ -197,20 +220,26 @@ export class JsonlSessionHandle implements SessionHandle {
     return this.run('append', async () => {
       options?.signal?.throwIfAborted()
       await this.persistContiguous(batch)
+      const last = batch.at(-1)
+      // Rows at these seqs came from the caller, not from the routed Session.
+      if (last !== undefined && this.live !== undefined && last.seq >= this.live.fromSeq) this.live = undefined
     })
   }
 
   /**
    * Durability barrier; materializes the artifact when nothing has been
    * appended yet, so an explicitly flushed empty session survives this process.
+   * Settles recovered-tail repair before an existing prefix becomes readable
+   * through recoveryEntries; does not manufacture a live acknowledgement.
    * @param options - optional cancellation observed before the barrier starts.
    */
   flush(options?: SessionHandleFlushOptions): Promise<void> {
     return this.run('flush', async () => {
       options?.signal?.throwIfAborted()
       if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'flush')
-      if (this.state.materialized) return // appends are durable on resolution
       await this.ensureLease()
+      await this.repairTornTail()
+      if (this.state.materialized) return // appends and repairs are durable on resolution
       await this.storage.persistHeader(this.header, this.state.inheritedEventCount)
       this.state.materialized = true
     })
@@ -270,8 +299,132 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /**
+   * Record the Session object whose events this writer receives. A second
+   * object permanently disables {@link durableLog} on this writer because the
+   * stored rows can no longer be attributed to one Session; routing continues.
+   * @param session - the announced or publishing Session with this handle's id.
+   */
+  bindSource(session: Session): void {
+    if (this.source === undefined) this.source = session
+    else if (this.source !== session) this.source = 'conflict'
+  }
+
+  /**
+   * The durability view of this writer for its bound Session object.
+   * @param session - the Session object to match by identity.
+   * @returns the view, or undefined when closing or not bound to that object.
+   */
+  durableLog(session: Session): SessionDurableLog | undefined {
+    if (this.closing !== undefined || this.source !== session) return undefined
+    return {
+      encodedEntry: (event) => {
+        this.assertServes(session)
+        return Buffer.from(`${eventLine(event)}\n`)
+      },
+      acknowledge: () => this.acknowledge(session),
+      entries: options => this.entries(session, options?.signal),
+      recoveryEntries: options => this.recoveryEntries(session, options?.signal),
+    }
+  }
+
+  /** Implements {@link SessionDurableLog.acknowledge} on the existing drain and mutation chain. */
+  private async acknowledge(session: Session): Promise<SessionDurableAck> {
+    this.assertServes(session)
+    const live = this.live
+    if (live === undefined || live.last.seq !== session.seq - 1) throw this.routeGap()
+    const { fromSeq, last: through } = live
+    // A drain already past its final buffer check can settle without this
+    // call's events, so drain again while they remain buffered.
+    do {
+      await this.drainLive()
+    } while (this.buffered[0] !== undefined && this.buffered[0].seq <= through.seq)
+    await this.enqueueChain(async () => {
+      this.assertServes(session)
+      // The cursor already counts events recovered from a torn tail.
+      await this.repairTornTail()
+      this.assertServes(session)
+      if (this.live !== live || this.state.cursor <= through.seq) throw this.routeGap()
+    })
+    this.assertServes(session)
+    if (this.live !== live || this.state.cursor <= through.seq) throw this.routeGap()
+    this.acknowledged = { range: live, through: through.seq }
+    return { liveFromSeq: fromSeq, through }
+  }
+
+  /** Read without creating a new durability acknowledgement or repairing a tail. */
+  private async *entries(session: Session, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+    this.assertServes(session)
+    const ack = this.acknowledged
+    if (ack === undefined || this.live !== ack.range) throw this.routeGap()
+    for await (const row of this.storage.durableEntries(this.id, ack.through, signal)) {
+      this.assertServes(session)
+      if (this.live !== ack.range) throw this.routeGap()
+      signal?.throwIfAborted()
+      yield row
+    }
+    this.assertServes(session)
+    if (this.live !== ack.range) throw this.routeGap()
+  }
+
+  /** Scan a stable restored prefix without manufacturing a live range or doing a write. */
+  private async *recoveryEntries(session: Session, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+    const epoch = this.mutationEpoch
+    const sequence = session.seq
+    this.assertRecoveryPrefix(session, sequence, epoch)
+    signal?.throwIfAborted()
+    for await (const row of this.storage.durableEntries(this.id, sequence - 1, signal)) {
+      this.assertRecoveryPrefix(session, sequence, epoch)
+      signal?.throwIfAborted()
+      yield row
+    }
+    this.assertRecoveryPrefix(session, sequence, epoch)
+    signal?.throwIfAborted()
+  }
+
+  /** Recovery is observation of an unchanged owning prefix, never a durability barrier. */
+  private assertRecoveryPrefix(session: Session, sequence: SessionLogOffset, epoch: bigint): void {
+    this.assertServes(session)
+    if (this.access !== 'write' || this.lease === undefined || !this.state.materialized
+      || this.mutationEpoch !== epoch || this.pendingMutations !== 0 || this.rejectedMutation
+      || this.draining !== undefined || this.buffered.length !== 0 || this.batchTimer !== undefined || this.drainPaused
+      || this.state.tornTruncateTo !== undefined || this.state.recoveredTail !== undefined
+      || session.seq !== sequence || this.state.cursor !== sequence) {
+      throw new SessionDurableLogError(this.id, 'SESSION_DURABLE_LOG_ROUTE_GAP', 'its restored prefix is not stable for read-only recovery')
+    }
+  }
+
+  /** Refuse a durability operation once this writer closes or stops serving only `session`. */
+  private assertServes(session: Session): void {
+    if (this.closing !== undefined) {
+      throw new SessionDurableLogError(this.id, 'SESSION_DURABLE_LOG_CLOSING', 'its writer is closing')
+    }
+    if (this.source !== session) {
+      throw new SessionDurableLogError(this.id, 'SESSION_DURABLE_LOG_SOURCE_CONFLICT', 'its writer received events from another Session object')
+    }
+  }
+
+  private routeGap(): SessionDurableLogError {
+    return new SessionDurableLogError(this.id, 'SESSION_DURABLE_LOG_ROUTE_GAP', 'its writer did not receive an unbroken live range ending at the last event')
+  }
+
+  /**
+   * Accept one event published by a Session: extend the live range that
+   * {@link acknowledge} certifies, then buffer the event for storage.
+   * @param session - the publishing Session object.
+   * @param event - the committed event object.
+   * @param reportBackgroundFailure - passed to {@link enqueueLive}.
+   */
+  routeLive(session: Session, event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
+    this.bindSource(session)
+    this.mutationEpoch++
+    if (this.live !== undefined && event.seq === this.live.last.seq + 1) this.live.last = event
+    else this.live = { fromSeq: event.seq, last: event }
+    this.enqueueLive(event, reportBackgroundFailure)
+  }
+
+  /**
    * Buffer one published live session event and arm the bounded batching
-   * window when it is idle. The routing installer is the only caller.
+   * window when it is idle. {@link routeLive} is the only production caller.
    * @param event - the live event, retained as a persistence-owned copy.
    * @param reportBackgroundFailure - observes a deadline-driven drain failure
    *   (the events stay buffered; the next {@link drainLive} retries loudly).
@@ -291,7 +444,9 @@ export class JsonlSessionHandle implements SessionHandle {
    * order so `session/flush` can retry and reject loudly.
    */
   drainLive(): Promise<void> {
-    return this.draining ??= this.drainBuffered().finally(() => {
+    if (this.draining !== undefined) return this.draining
+    this.mutationEpoch++
+    return this.draining = this.drainBuffered().finally(() => {
       this.draining = undefined
     })
   }
@@ -326,10 +481,21 @@ export class JsonlSessionHandle implements SessionHandle {
     if (batch.length === 0) return
     await this.ensureLease()
     assertContiguous(this.id, batch, this.state.cursor)
-    // Commit any pending torn-tail repair first, clearing each step's state
-    // only once it lands so a failed step retries on the next mutation:
-    // truncate the torn bytes, then durably rewrite the complete events
-    // recovered from them (already counted in the primed cursor).
+    await this.repairTornTail()
+    await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount)
+    this.state.materialized = true
+    this.state.cursor += batch.length
+    this.state.primed = undefined
+    this.observedLength = this.state.cursor
+  }
+
+  /**
+   * Commit any pending torn-tail repair, clearing each step's state only once
+   * it lands so a failed step retries on the next mutation: truncate the torn
+   * bytes, then durably rewrite the complete events recovered from them
+   * (already counted in the primed cursor).
+   */
+  private async repairTornTail(): Promise<void> {
     if (this.state.tornTruncateTo !== undefined) {
       await this.storage.truncateTornTail(this.header, this.state.tornTruncateTo)
       this.state.tornTruncateTo = undefined
@@ -340,11 +506,6 @@ export class JsonlSessionHandle implements SessionHandle {
       }
       this.state.recoveredTail = undefined
     }
-    await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount)
-    this.state.materialized = true
-    this.state.cursor += batch.length
-    this.state.primed = undefined
-    this.observedLength = this.state.cursor
   }
 
   /**
@@ -360,7 +521,16 @@ export class JsonlSessionHandle implements SessionHandle {
 
   /** Serialize one operation onto the chain without the closed-handle refusal (drain-from-close). */
   private enqueueChain(op: () => Promise<void>): Promise<void> {
-    const next = this.chain.then(op)
+    this.mutationEpoch++
+    this.pendingMutations++
+    const next = this.chain.then(op).then(
+      () => { this.pendingMutations-- },
+      (error: unknown) => {
+        this.pendingMutations--
+        this.rejectedMutation = true
+        throw error
+      },
+    )
     this.chain = next.catch(() => {})
     return next
   }
@@ -518,6 +688,15 @@ export class JsonlBackendTracker {
   }
 
   /**
+   * The durability view of the writer bound to one live Session object.
+   * @param session - the Session object to match by identity.
+   * @returns the view, or undefined when no open writer is bound to that object.
+   */
+  durableLog(session: Session): SessionDurableLog | undefined {
+    return this.writers.get(session.id)?.durableLog(session)
+  }
+
+  /**
    * Iterate the pending sessions for listing.
    * @returns the pending entries, keyed by session id.
    */
@@ -615,8 +794,11 @@ export class JsonlBackendTracker {
         }
         if (errors.length > 0) throw new AggregateError(errors, `${name} dispose failed`)
       }
+      yield ctx.on('session/created', (session: Session) => {
+        writers.get(session.id)?.bindSource(session)
+      })
       yield ctx.on('session/event', (session: Session, event) => {
-        writers.get(session.id)?.enqueueLive(event, (error) => {
+        writers.get(session.id)?.routeLive(session, event, (error) => {
           ctx.logger.warn(`session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
         })
       })

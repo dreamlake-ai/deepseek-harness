@@ -98,6 +98,8 @@ The driver consumes the goal state and defers policy to the goal tools; read the
 
 -----
 
+A managed attachment owns the exact scheduling task as well as each pre-created round message. It closes round admission synchronously on stop, disarms, and joins the real checkpoint and publication tasks before release. Idle status or disarming alone does not establish that join. Revision, activation, round number and current ownership are checked again after awaited admission and before publication; ordinary downstream pre-step checks still apply. A joined disarmed release restores ordinary scheduling without adopting previous armed work.
+
 <a id="model-experience"></a>
 ## Model Experience
 

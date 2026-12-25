@@ -235,11 +235,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     output: GOAL_OUTPUT,
     execute(args, exec) {
       const execution = goalToolExecution(ctx, exec, turnOf)
+      const toolCall = { callId: exec.callId, rootCallId: exec.rootCallId }
       requireDirectHuman(ctx, execution)
-      const goal = ctx.goals.create(execution.agent, {
+      const goal = ctx.goals.fromTool(execution.agent, toolCall, () => ctx.goals.create(execution.agent, {
         objective: args.objective,
         ...args.max_goal_rounds === undefined ? {} : { maxGoalRounds: args.max_goal_rounds },
-      })
+      }))
       return Promise.resolve(goalValue(goal))
     },
     presentCall: args => present('Create goal', 'other', args.objective),
@@ -267,15 +268,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       },
     },
     output: GOAL_OUTPUT,
-    execute(args, exec) {
+    async execute(args, exec) {
       const execution = goalToolExecution(ctx, exec, turnOf)
+      const toolCall = { callId: exec.callId, rootCallId: exec.rootCallId }
       const ref = goalRef(args.goal_id, args.revision)
       if (args.action === 'edit') {
         requireDirectHuman(ctx, execution)
-        const goal = ctx.goals.edit(execution.agent, ref, {
+        const goal = ctx.goals.fromTool(execution.agent, toolCall, () => ctx.goals.edit(execution.agent, ref, {
           ...hasText(args.objective) ? { objective: args.objective } : {},
           ...hasRoundCap(args.max_goal_rounds) ? { maxGoalRounds: args.max_goal_rounds } : {},
-        })
+        }))
         return Promise.resolve(goalValue(goal))
       }
       if (args.action === 'pause' || args.action === 'resume') {
@@ -289,8 +291,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           )
         }
         const goal = args.action === 'pause'
-          ? ctx.goals.pause(execution.agent, ref)
-          : ctx.goals.resume(execution.agent, ref)
+          ? ctx.goals.fromTool(execution.agent, toolCall, () => ctx.goals.pause(execution.agent, ref))
+          : ctx.goals.fromTool(execution.agent, toolCall, () => ctx.goals.resume(execution.agent, ref))
         return Promise.resolve(goalValue(goal))
       }
       const authority = completionAuthority(ctx, execution)
@@ -307,13 +309,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         )
       }
       const goal = args.action === 'complete'
-        ? ctx.goals.complete(execution.agent, ref)
-        : ctx.goals.block(execution.agent, ref, {
+        ? ctx.goals.fromTool(execution.agent, toolCall, () => ctx.goals.complete(execution.agent, ref))
+        : ctx.goals.fromTool(execution.agent, toolCall, () => ctx.goals.block(execution.agent, ref, {
           code: 'model-reported',
           message: args.blocked_reason as string,
-        })
+        }))
       if (authority.kind === 'goal-round') {
-        exec.deferContext(createUserMessage({
+        const message = createUserMessage({
           content: args.action === 'complete'
             ? renderWrapupContext(goal.objective)
             : renderWrapupContext(goal.objective, args.blocked_reason as string),
@@ -322,9 +324,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
             form: 'notice',
             summary: boundContextSummary(`${args.action as string}: ${goal.objective}`),
           },
-        }))
+        })
+        const receipt = await ctx.goals.deliver(execution.agent, { kind: 'context', agent: execution.agent,
+          session: execution.agent.session, ref: goal, message, callId: exec.callId, rootCallId: exec.rootCallId },
+        (captured) => { exec.signal.throwIfAborted(); exec.deferContext(captured) })
+        if (receipt.state !== 'accepted') throw new HarnessError('Goal wrap-up delivery is unresolved', 'GOAL_ADMISSION_UNAVAILABLE')
       }
-      return Promise.resolve(goalValue(goal))
+      return goalValue(goal)
     },
     presentCall: args => present(
       `${args.action === 'blocked' ? 'Mark' : args.action.charAt(0).toUpperCase() + args.action.slice(1)} goal`,

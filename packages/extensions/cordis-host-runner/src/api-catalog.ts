@@ -2638,6 +2638,30 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Goal service (`ctx.goals`) backed exclusively by the owning session log.',
     methods: [
       {
+        signature: 'fromTool<T>(agent: Agent, call: GoalToolCall, invoke: () => T): T',
+        description: 'Attribute synchronous mutations to the exact initiating tool.',
+        parameters: [{ name: 'agent', description: 'exact live owner.' }, { name: 'call', description: 'retained tool and root call IDs.' }, { name: 'invoke', description: 'synchronous goal mutation.' }],
+        returns: 'the unmodified mutation result.',
+      },
+      {
+        signature: 'attachDriver(agent: Agent, driver: GoalDriver): GoalDriverRegistration',
+        description: 'Register the exact scheduler; the owner must close and join before disposal.',
+        parameters: [{ name: 'agent', description: 'exact live owner.' }, { name: 'driver', description: 'scheduler implementation.' }],
+        returns: 'owned synchronous mutation scope and disposer.',
+      },
+      {
+        signature: 'attachAdmission(agent: Agent, admission: GoalAdmission): GoalAdmissionRegistration',
+        description: 'Bind one managed owner to the current scheduler without adopting armed work.',
+        parameters: [{ name: 'agent', description: 'exact live owner.' }, { name: 'admission', description: 'synchronous mutation and joined delivery accounting.' }],
+        returns: 'retained scheduler and attachment disposer.',
+      },
+      {
+        signature: 'deliver(agent: Agent, input: GoalDeliveryRequest, publish: (message: UserMessage) => void): Promise<GoalDeliveryReceipt>',
+        description: 'Publish a pre-created round or deferred tool context through current admission.',
+        parameters: [{ name: 'agent', description: 'exact live owner.' }, { name: 'input', description: 'complete message and exact revision/cause.' }, { name: 'publish', description: 'synchronous one-shot input submission.' }],
+        returns: 'publication decision; durability is accounted separately.',
+      },
+      {
         signature: '@Remote(\'get\') get(agent: Agent): GoalView | undefined',
         description: 'Read the current goal for one exact live agent.',
         parameters: [{ name: 'agent', description: 'owning live agent.' }],
@@ -3123,6 +3147,30 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the registry-issued `<kind>-<short-uuid>` id.',
       },
       {
+        signature: 'attachAdmission(owner: Agent, admission: JobAdmission): () => void',
+        description: 'Register exact-owner admission. Providers without this capability refuse; synchronous start must refuse this owner until joined detachment.',
+        parameters: [{ name: 'owner', description: 'exact live Agent, not only its Session id.' }, { name: 'admission', description: 'trusted durable admission and resource-accounting port.' }],
+        returns: 'effect-scoped disposer; pending or unjoined work keeps refusal active.',
+      },
+      {
+        signature: 'startAdmitted(spec: JobSpec, signal?: AbortSignal): Promise<JobId>',
+        description: 'Reserve identity before awaited admission, then revalidate and invoke one synchronous starter. Never retry after an unknown startup outcome.',
+        parameters: [{ name: 'spec', description: 'immutable registration inputs and deferred synchronous producer.' }, { name: 'signal', description: 'cancellation checked after awaits and before starting work.' }],
+        returns: 'the issued job id after admission and registration.',
+      },
+      {
+        signature: 'publishCompletion(id: JobId, owner: Agent, message: UserMessage, publish: (canonicalMessage: UserMessage) => void): Promise<CompletionReceipt>',
+        description: 'Publish a retained completion through its exact original admission owner.',
+        parameters: [{ name: 'id', description: 'registry-issued job identity.' }, { name: 'owner', description: 'original Agent object.' }, { name: 'message', description: 'input with the preissued completion identity.' }, { name: 'publish', description: 'synchronous insertion of the supplied immutable message.' }],
+        returns: 'retained publication receipt, never model-consumption evidence.',
+      },
+      {
+        signature: 'trackCollection(id: JobId, owner: Agent, toolCall: Readonly<JobToolCall>): CompletionTicket',
+        description: 'Register collection without waiting for the current tool to publish its result.',
+        parameters: [{ name: 'id', description: 'registry-issued job identity.' }, { name: 'owner', description: 'original Agent object.' }, { name: 'toolCall', description: 'actual current root tool call.' }],
+        returns: 'a ticket joined by the registry, not by the tool body.',
+      },
+      {
         signature: 'abstract list(caller?: SessionId): JobView[]',
         description: 'List caller-owned and unowned jobs in registration order.',
         parameters: [{ name: 'caller', description: 'reading session; omission sees only unowned jobs.' }],
@@ -3169,9 +3217,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'id', description: 'settled job to drop.' }, { name: 'caller', description: 'removing session checked against the owner.' }],
       },
       {
-        signature: 'abstract attachController(name: string): () => void',
+        signature: 'abstract attachController(name: string, completion?: JobCompletionController): () => void',
         description: 'Attach an effect-scoped controller that can read and stop jobs. It serves the owners its registering context\'s scope covers, and start refuses an owner no attached controller serves.',
-        parameters: [{ name: 'name', description: 'diagnostic label; duplicate names remain independent.' }],
+        parameters: [{ name: 'name', description: 'diagnostic label; duplicate names remain independent.' }, { name: 'completion', description: 'optional joined completion port required for managed owners.' }],
         returns: 'disposer that detaches this controller.',
       },
     ],
@@ -4429,6 +4477,36 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'acknowledgement that the Agent accepted the prompt.',
       },
       {
+        signature: '@Remote({ mode: \'stream\' }) commandObserve(request: SessionCommandAddress, signal: AbortSignal): AsyncIterable<SessionCommandFrame>',
+        description: 'Reserve managed authority on this exact Remote connection.',
+        parameters: [{ name: 'request', description: 'root and command identity.' }, { name: 'signal', description: 'stream lifetime.' }],
+        returns: 'bounded control frames and joined finalization.',
+      },
+      {
+        signature: '@Remote(\'commandOpen\') async commandOpen(request: SessionCommandOpenRequest): Promise<SessionCommandOpenValue>',
+        description: 'Open one immutable managed input.',
+        parameters: [{ name: 'request', description: 'exact command and prompt.' }],
+        returns: 'ledger admission, not completion.',
+      },
+      {
+        signature: '@Remote(\'commandPermit\') commandPermit(request: SessionCommandPermitRequest): { readonly accepted: boolean }',
+        description: 'Answer only an offered permit on its owning connection.',
+        parameters: [{ name: 'request', description: 'complete permit identity.' }],
+        returns: 'whether the ledger accepted it.',
+      },
+      {
+        signature: '@Remote(\'commandStop\') commandStop(request: SessionCommandStopRequest): Promise<SessionCommandStopValue>',
+        description: 'Join an explicit exact-command stop.',
+        parameters: [{ name: 'request', description: 'retained stop identity.' }],
+        returns: 'existing ledger stop state.',
+      },
+      {
+        signature: '@Remote(\'commandStatus\') commandStatus(request: SessionCommandAddress): SessionCommandStatus',
+        description: 'Observe without implicit Agent resume or writer acquisition.',
+        parameters: [{ name: 'request', description: 'retained command.' }],
+        returns: 'known state or explicit uncertainty.',
+      },
+      {
         signature: '@Remote(\'attachment\') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
         description: 'Read one image from the attachment store after gateway authorization.',
         parameters: [{ name: 'request', description: 'image reference and gateway permission scope; Session existence is not checked.' }],
@@ -4624,6 +4702,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
         returns: 'resolution once every write handle active at the call has flushed.',
         throws: ['{AggregateError} naming each session whose flush failed; the remaining handles still flush.'],
+      },
+      {
+        signature: 'durableLog(_session: Session): SessionDurableLog | undefined',
+        description: 'Obtain the durability view of the writer that stores this live Session\'s published events. The view stays bound to that writer and Session object; its operations refuse once the writer starts closing. A backend that does not support acknowledgement inherits this implementation.',
+        parameters: [{ name: '_session', description: 'the live Session object, matched by identity rather than id.' }],
+        returns: 'the view, or `undefined` when the backend does not support it or no open writer in this service instance is bound to this exact object.',
       },
       {
         signature: 'abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<SessionPersistenceSnapshot | undefined>',
@@ -4983,6 +5067,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     summary: 'Log-backed title fold plus asynchronous fallback generation.',
     description: 'Log-backed title fold plus asynchronous fallback generation.',
     methods: [
+      {
+        signature: 'hold(session: Session): SessionTitleHold',
+        description: 'Close title admission synchronously and abort and join this Session\'s existing work.',
+        parameters: [{ name: 'session', description: 'exact live Session in this service\'s store.' }],
+        returns: 'an independent hold; manual rename/refresh refuse until every hold releases.',
+      },
       {
         signature: 'get(session: Session): SessionTitleSnapshot | undefined',
         description: 'Read the latest folded title from one live or replayed session through the host-only snapshot projection.',
@@ -5430,6 +5520,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Resolve a delegation tool\'s depth policy against the current user setting.',
         parameters: [{ name: 'configured', description: 'Explicit tool limit, or provider-managed for external delegation.' }],
         returns: 'The numeric limit, or undefined when the provider owns depth enforcement.',
+      },
+      {
+        signature: 'attachAdmission(root: Agent, admission: SubagentAdmission): SubagentAdmissionRegistration',
+        description: 'Attach one managed local-child owner to an otherwise idle subagent tree.',
+        parameters: [{ name: 'root', description: 'exact live root Agent; existing children cannot be adopted.' }, { name: 'admission', description: 'current authorization and joined child/return accounting.' }],
+        returns: 'close, join and disposal of that exact registration.',
+      },
+      {
+        signature: 'completionOf(binding: SubagentChildBinding): Promise<SubagentCompletionReceipt>',
+        description: 'Retain the actual completion of an exact currently managed child binding.',
+        parameters: [{ name: 'binding', description: 'original binding issued to the registered admission owner.' }],
+        returns: 'the manager-owned promise, resolved only after final completion checks.',
+        throws: ['when the binding is copied, foreign or no longer owned.'],
       },
       {
         signature: 'startActivation(spec: SubagentActivationSpec & { readonly childId: SessionId }): Promise<SubagentActivation & { readonly messageId: MessageId }>',
@@ -6904,6 +7007,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'payload', description: '.cancelled - true when the wait ended because its cancellation signal aborted. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.' }],
   },
   {
+    name: 'agent/runtime-context-admission',
+    mode: 'waterfall',
+    signature: '\'agent/runtime-context-admission\'(this: Scoped<Agent>, payload: { agent: Agent; message: UserMessage; turn: number; step: number; signal: AbortSignal; install: (check: () => void) => void }, next: () => Promise<void>): Promise<void>',
+    summary: 'Admit each exact final prepared step message immediately before append.',
+    description: 'Admit each exact final prepared step message immediately before append. Calling and awaiting next() permits this one message; rejection or not delegating refuses the request. install() adds a synchronous authority check executed immediately before the driver appends after all listeners. A thenable check result refuses append and its rejection is observed. The message may be an already claimed input or prepared context; this does not claim another inbox input or create a new turn. Scoped listeners must retain authority across awaits. The driver checks its turn and signal again at append. With no listener it keeps the ordinary append behavior. Message source tags confer no authority.',
+    parameters: [{ name: 'payload', description: 'Exact message, active step and synchronous authority registration.' }],
+  },
+  {
     name: 'agent/status',
     mode: 'emit',
     signature: '\'agent/status\'(this: Scoped<Agent>, payload: { agent: Agent; status: AgentStatus }): void',
@@ -7328,6 +7439,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [],
   },
   {
+    name: 'llm/dispatch-admission',
+    mode: 'parallel',
+    signature: '\'llm/dispatch-admission\'(this: LlmRuntime, options: GenerateOptions, install: (guard: DispatchGuard) => void): void | Promise<void>',
+    summary: 'Collect final synchronous guards after adapter preparation and request projection.',
+    description: 'Collect final synchronous guards after adapter preparation and request projection. Every listener joins before dispatch. The guarded starter constructs the stream and calls its first next(); later failures join that work before disposing guards.',
+    parameters: [{ name: 'options', description: 'final adapter request before adding admission cancellation.' }, { name: 'install', description: 'registers a guard only while listener collection is open.' }],
+  },
+  {
     name: 'llm/models-updated',
     mode: 'emit',
     signature: '\'llm/models-updated\'(provider: string): void',
@@ -7560,6 +7679,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [],
   },
   {
+    name: 'tools/dispatch-admission',
+    mode: 'parallel',
+    signature: '\'tools/dispatch-admission\'(this: Scoped<ToolsService>, exec: ToolDispatchExecution, install: (guard: DispatchGuard) => void): void | Promise<void>',
+    summary: 'Collect final guards after around-dispatch wrappers and before the tool body.',
+    description: 'Collect final guards after around-dispatch wrappers and before the tool body. Every listener joins; final guards must invoke their starter synchronously once. Started bodies join before guard disposal, including when a guard throws afterward. Scope-filtered by the calling Agent, like tools/execute.',
+    parameters: [{ name: 'exec', description: 'exact invocation with original caller cancellation retained.' }, { name: 'install', description: 'registers a guard only while listener collection is open.' }],
+  },
+  {
     name: 'tools/execute',
     mode: 'waterfall',
     signature: '\'tools/execute\'(this: Scoped<ToolsService>, exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>): Promise<ToolExecutionResult>',
@@ -7598,6 +7725,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Observe the frozen, lossless-JSON final outcome.',
     description: 'Observe the frozen, lossless-JSON final outcome. Listener failures are contained. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): keyed by `exec.agent`.',
     parameters: [{ name: 'exec', description: 'the execution object that traversed the pipeline.' }, { name: 'result', description: 'a deep-frozen snapshot of the final returned result.' }],
+  },
+  {
+    name: 'tools/result-reserved',
+    mode: 'emit',
+    signature: '\'tools/result-reserved\'( this: Scoped<ToolsService>, reservation: Readonly< { agent: Agent; session: Session; turn: number; step: number; callId: ToolCallId; callSeq: SessionSeq; messageId: MessageId } >, ): undefined',
+    summary: 'Observe a logged root call\'s reserved result identity before policy or dispatch.',
+    description: 'Observe a logged root call\'s reserved result identity before policy or dispatch. Capture synchronously; this notification grants no authority and is not a commit. Observer failures are contained. Effect owners must check their captured identity again at final admission; asynchronous observation cannot authorize a starter.',
+    parameters: [{ name: 'reservation', description: 'frozen identity with the exact owning Agent, Session and call event.' }],
   },
   {
     name: 'user-questions/request',
@@ -8400,6 +8535,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface CollectedOutput {\n    text: string;\n    truncated: boolean;\n    spillPath?: string;\n}',
   },
   {
+    name: 'CommandAttemptId',
+    declaration: 'export type CommandAttemptId = Branded<\'CommandAttemptId\'>;',
+  },
+  {
+    name: 'CommandCut',
+    declaration: 'export interface CommandCut {\n    readonly kind: \'quiescent\' | \'stopped\';\n    readonly certifies: \'tracked-operations\';\n    readonly throughSeq: SessionSeq;\n    readonly turns: readonly CommandTurn[];\n    readonly operations: number;\n}',
+  },
+  {
     name: 'CommandDefinition',
     declaration: 'export interface CommandDefinition {\n    readonly definitionId?: CommandDefinitionId;\n    readonly name: string;\n    readonly description: string;\n    readonly input?: CommandInputDescriptor;\n    readonly recordInput?: boolean;\n    readonly handler: (invocation: CommandInvocation) => CommandResult | Promise<CommandResult>;\n}',
   },
@@ -8436,6 +8579,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface CommandInvocation {\n    readonly commandId: CommandId;\n    readonly agent: Agent;\n    readonly rawInput: string;\n    readonly attachments: readonly (ImageBlock | FileBlock)[];\n    readonly signal: AbortSignal;\n}',
   },
   {
+    name: 'CommandLaunchId',
+    declaration: 'export type CommandLaunchId = Branded<\'CommandLaunchId\'>;',
+  },
+  {
+    name: 'CommandPhase',
+    declaration: 'export type CommandPhase = \'open\' | \'stopping\' | \'sealed\' | \'cut\' | \'unresolved\';',
+  },
+  {
+    name: 'CommandRef',
+    declaration: 'export interface CommandRef {\n    readonly version: 1;\n    readonly commandId: ManagedCommandId;\n    readonly requestId: CommandRequestId;\n    readonly attemptId: CommandAttemptId;\n    readonly launchId: CommandLaunchId;\n}',
+  },
+  {
+    name: 'CommandRequestId',
+    declaration: 'export type CommandRequestId = Branded<\'CommandRequestId\'>;',
+  },
+  {
     name: 'CommandResult',
     declaration: 'export type CommandResult = {\n    readonly kind: \'success\';\n    readonly text?: string;\n    readonly sourceEventSeq?: SessionSeq;\n} | {\n    readonly kind: \'error\';\n    readonly text: string;\n};',
   },
@@ -8456,6 +8615,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type CommandSubmitAttachment = ({\n    readonly type: \'image\';\n} & EncodedImageAttachment) | {\n    readonly type: \'file\';\n    readonly receiptId: string;\n};',
   },
   {
+    name: 'CommandTurn',
+    declaration: 'export interface CommandTurn extends TurnStart {\n    readonly endSeq: SessionSeq;\n}',
+  },
+  {
     name: 'CompactionAgentContext',
     declaration: 'export interface CompactionAgentContext {\n    session: Session;\n    options: {\n        provider?: string;\n        model?: string;\n    };\n}',
   },
@@ -8470,6 +8633,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'CompactionTrigger',
     declaration: 'export type CompactionTrigger = \'pressure\' | \'context-overflow\';',
+  },
+  {
+    name: 'CompletionReceipt',
+    declaration: 'export type CompletionReceipt = {\n    readonly state: \'durable\';\n    readonly id: JobId;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n    readonly disposition: \'published\' | \'collected\' | \'canceled\';\n    readonly evidenceSeq: import(\'@deepseek-ai/dsh-session\').SessionSeq;\n    readonly throughSeq: import(\'@deepseek-ai/dsh-session\').SessionSeq;\n} | {\n    readonly state: \'ordinary\';\n    readonly id: JobId;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n    readonly disposition: \'published\' | \'suppressed\';\n} | {\n    readonly state: \'unresolved\';\n    readonly id: JobId;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n};',
+  },
+  {
+    name: 'CompletionTicket',
+    declaration: 'export interface CompletionTicket {\n    readonly receipt: Promise<CompletionReceipt>;\n}',
   },
   {
     name: 'CompositionRowEnablement',
@@ -9070,6 +9241,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'DirectoryResource',
     declaration: 'export interface DirectoryResource {\n    readonly kind: \'dir\';\n    readonly path: string;\n}',
+  },
+  {
+    name: 'DispatchGuard',
+    declaration: 'export interface DispatchGuard {\n    readonly signal?: AbortSignal;\n    run<T>(start: () => T): T;\n    dispose?(): void | Promise<void>;\n}',
   },
   {
     name: 'DocumentRenderer',
@@ -9880,6 +10055,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface GoalActivationChanged {\n    readonly sessionId: SessionId;\n    readonly goal?: {\n        readonly id: GoalId;\n        readonly revision: number;\n        readonly activation: GoalActivation;\n    };\n}',
   },
   {
+    name: 'GoalAdmission',
+    declaration: 'export interface GoalAdmission {\n    mutate(request: GoalMutationRequest, commit: () => GoalMutationReceipt): GoalMutationReceipt;\n    changed(): void;\n    deliver(request: GoalDeliveryRequest, publish: (message: import(\'@deepseek-ai/dsh-session\').UserMessage) => void): Promise<GoalDeliveryReceipt>;\n}',
+  },
+  {
+    name: 'GoalAdmissionRegistration',
+    declaration: 'export interface GoalAdmissionRegistration {\n    readonly driver: GoalDriver;\n    assertCurrent(): void;\n    dispose(): void;\n}',
+  },
+  {
     name: 'GoalBlockReason',
     declaration: 'export interface GoalBlockReason {\n    readonly code: string;\n    readonly message: string;\n}',
   },
@@ -9888,8 +10071,40 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface GoalChanged {\n    readonly operation: GoalOperation;\n    readonly ref: GoalRef;\n    readonly goal?: GoalView;\n}',
   },
   {
+    name: 'GoalChangeMeta',
+    declaration: 'export type GoalChangeMeta = GoalSnapshotChangeMeta | GoalClearChangeMeta;',
+  },
+  {
+    name: 'GoalClearChangeMeta',
+    declaration: 'export interface GoalClearChangeMeta {\n    readonly kind: \'goal/change\';\n    readonly version: 1;\n    readonly operation: \'clear\';\n    readonly cleared: GoalRef;\n    readonly clearedAt: number;\n}',
+  },
+  {
+    name: 'GoalDeliveryReceipt',
+    declaration: 'export interface GoalDeliveryReceipt {\n    readonly request: GoalDeliveryRequest;\n    readonly state: \'accepted\' | \'not-started\' | \'unresolved\';\n}',
+  },
+  {
+    name: 'GoalDeliveryRequest',
+    declaration: 'export type GoalDeliveryRequest = {\n    readonly agent: Agent;\n    readonly session: import(\'@deepseek-ai/dsh-session\').Session;\n    readonly ref: GoalRef;\n    readonly message: import(\'@deepseek-ai/dsh-session\').UserMessage;\n} & ({\n    readonly kind: \'round\';\n    readonly driver: GoalDriver;\n} | {\n    readonly kind: \'context\';\n    readonly callId: import(\'@deepseek-ai/dsh-llm\').ToolCallId;\n    readonly rootCallId: import(\'@deepseek-ai/dsh-llm\').ToolCallId;\n});',
+  },
+  {
+    name: 'GoalDriver',
+    declaration: 'export interface GoalDriver {\n    begin(): void;\n    release(): void;\n    close(): void;\n    join(): Promise<void>;\n    settled(): boolean;\n}',
+  },
+  {
+    name: 'GoalDriverRegistration',
+    declaration: 'export interface GoalDriverRegistration {\n    mutate<T>(invoke: () => T): T;\n    changed(): void;\n    dispose(): void;\n}',
+  },
+  {
     name: 'GoalId',
     declaration: 'export type GoalId = Branded<\'GoalId\'>;',
+  },
+  {
+    name: 'GoalMutationReceipt',
+    declaration: 'export interface GoalMutationReceipt {\n    readonly event: Extract<import(\'@deepseek-ai/dsh-session\').SessionEvent, {\n        type: \'goal/change\';\n    }>;\n}',
+  },
+  {
+    name: 'GoalMutationRequest',
+    declaration: 'export interface GoalMutationRequest {\n    readonly agent: Agent;\n    readonly session: import(\'@deepseek-ai/dsh-session\').Session;\n    readonly previous?: GoalView;\n    readonly change: GoalChangeMeta;\n    readonly activation: import(\'./types.ts\').GoalActivation;\n    readonly driver?: GoalDriver;\n    readonly toolCall?: GoalToolCall;\n}',
   },
   {
     name: 'GoalOperation',
@@ -9906,6 +10121,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'GoalSnapshot',
     declaration: 'export interface GoalSnapshot extends GoalRef {\n    readonly objective: string;\n    readonly phase: GoalPhase;\n    readonly blockedReason?: GoalBlockReason;\n    readonly maxGoalRounds: number;\n}',
+  },
+  {
+    name: 'GoalSnapshotChangeMeta',
+    declaration: 'export interface GoalSnapshotChangeMeta {\n    readonly kind: \'goal/change\';\n    readonly version: 1;\n    readonly operation: Exclude<GoalOperation, \'clear\'>;\n    readonly goal: GoalSnapshot;\n    readonly roundsStarted: number;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n}',
+  },
+  {
+    name: 'GoalToolCall',
+    declaration: 'export interface GoalToolCall {\n    readonly callId: import(\'@deepseek-ai/dsh-llm\').ToolCallId;\n    readonly rootCallId: import(\'@deepseek-ai/dsh-llm\').ToolCallId;\n}',
   },
   {
     name: 'GoalView',
@@ -10472,6 +10695,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface InvokeRemoteRequest {\n    readonly namespace: string;\n    readonly method: string;\n    readonly args: Readonly<Record<string, unknown>>;\n    readonly uplink?: AsyncIterable<unknown>;\n    readonly uplinkWindow?: RemoteUplinkWindow | undefined;\n    readonly peer: PeerScope;\n    readonly signal?: AbortSignal;\n}',
   },
   {
+    name: 'JobAdmission',
+    declaration: 'export interface JobAdmission {\n    admit(request: JobAdmissionRequest): Promise<JobAdmissionPermit>;\n    refuseCompletion(request: JobCompletionRequest): CompletionReceipt;\n    publishCompletion(request: JobCompletionRequest, message: import(\'@deepseek-ai/dsh-session\').UserMessage, publish: (canonicalMessage: import(\'@deepseek-ai/dsh-session\').UserMessage) => void): Promise<CompletionReceipt>;\n    trackCollection(request: JobCompletionRequest, toolCall: Readonly<JobToolCall>): CompletionTicket;\n}',
+  },
+  {
+    name: 'JobAdmissionOutcome',
+    declaration: 'export type JobAdmissionOutcome = {\n    readonly state: \'not-started\';\n} | {\n    readonly state: \'started\';\n    readonly execution: JobExecution;\n} | {\n    readonly state: \'unknown\';\n    readonly execution?: JobExecution;\n};',
+  },
+  {
+    name: 'JobAdmissionPermit',
+    declaration: 'export interface JobAdmissionPermit {\n    run(start: () => JobId): JobId;\n    complete(outcome: JobAdmissionOutcome): void;\n}',
+  },
+  {
+    name: 'JobAdmissionRequest',
+    declaration: 'export interface JobAdmissionRequest {\n    readonly id: JobId;\n    readonly owner: import(\'@deepseek-ai/dsh-agent\').Agent;\n    readonly toolCall?: Readonly<JobToolCall>;\n    readonly signal?: AbortSignal;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n    readonly completion: CompletionTicket;\n}',
+  },
+  {
     name: 'JobAppendOptions',
     declaration: 'export interface JobAppendOptions {\n    channel?: JobChannel;\n    gapBefore?: true;\n}',
   },
@@ -10484,8 +10723,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface JobChunk {\n    readonly at: number;\n    readonly text: string;\n    readonly channel?: JobChannel;\n    readonly gapBefore?: true;\n}',
   },
   {
+    name: 'JobCompletionController',
+    declaration: 'export interface JobCompletionController {\n    enqueue(request: JobCompletionRequest & {\n        readonly job: JobView;\n        readonly cause: JobSettleCause;\n    }): Promise<CompletionReceipt>;\n    close(): Promise<void>;\n}',
+  },
+  {
+    name: 'JobCompletionRequest',
+    declaration: 'export interface JobCompletionRequest {\n    readonly id: JobId;\n    readonly owner: import(\'@deepseek-ai/dsh-agent\').Agent;\n    readonly completionMessageId: import(\'@deepseek-ai/dsh-session\').UserMessage[\'id\'];\n}',
+  },
+  {
     name: 'JobEvent',
-    declaration: 'export type JobEvent = {\n    readonly type: \'registered\' | \'progress\' | \'stopping\' | \'detached\' | \'removed\';\n    readonly job: JobView;\n} | {\n    readonly type: \'settled\';\n    readonly job: JobView;\n    readonly cause: JobSettleCause;\n    readonly awaited: boolean;\n} | {\n    readonly type: \'output\';\n    readonly id: JobId;\n    readonly owner?: SessionId;\n    readonly total: number;\n};',
+    declaration: 'export type JobEvent = {\n    readonly type: \'registered\' | \'progress\' | \'stopping\' | \'detached\' | \'removed\';\n    readonly job: JobView;\n} | {\n    readonly type: \'settled\';\n    readonly job: JobView;\n    readonly cause: JobSettleCause;\n    readonly awaited: boolean;\n    readonly completion?: \'managed\';\n} | {\n    readonly type: \'output\';\n    readonly id: JobId;\n    readonly owner?: SessionId;\n    readonly total: number;\n};',
   },
   {
     name: 'JobEventFilter',
@@ -10498,6 +10745,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'JobEvents',
     declaration: 'export interface JobEvents {\n    subscribe(filter: JobEventFilter, listener: JobEventListener): () => void;\n}',
+  },
+  {
+    name: 'JobExecution',
+    declaration: 'export interface JobExecution {\n    readonly id: JobId;\n    readonly joined: Promise<JobOutcome>;\n    cancel(reason?: string): void;\n}',
   },
   {
     name: 'JobFollowFrame',
@@ -10717,7 +10968,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmRuntime',
-    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async resolveCallConfig(config: LlmCallCo /* …truncated — full shape in source */',
+    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    static createDispatchAdmission(signal?: AbortSignal): DispatchAdmission;\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): /* …truncated — full shape in source */',
   },
   {
     name: 'LlmTranslationSpec',
@@ -10782,6 +11033,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LspRange',
     declaration: 'export interface LspRange {\n    readonly start: LspPosition;\n    readonly end: LspPosition;\n}',
+  },
+  {
+    name: 'ManagedCommandId',
+    declaration: 'export type ManagedCommandId = Branded<\'CommandId\'>;',
+  },
+  {
+    name: 'ManagedCommandResult',
+    declaration: 'export type ManagedCommandResult = {\n    readonly state: \'cut\';\n    readonly cut: CommandCut;\n    readonly cutSeq: SessionSeq;\n    readonly durable: true;\n} | {\n    readonly state: \'unresolved\';\n    readonly code: UnresolvedCode;\n};',
   },
   {
     name: 'ManagementError',
@@ -11240,6 +11499,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type OneShotScheduleRecord = AfterScheduleRecord | AtScheduleRecord;',
   },
   {
+    name: 'OpenRefusal',
+    declaration: 'export type OpenRefusal = \'busy\' | \'prior-unresolved\' | \'duplicate-request\' | \'request-conflict\' | \'deadline-exceeded\' | \'unresolved\';',
+  },
+  {
+    name: 'OperationId',
+    declaration: 'export type OperationId = Branded<\'OperationId\'>;',
+  },
+  {
     name: 'OptionalSessionSeq',
     declaration: 'export type OptionalSessionSeq = SessionSeq | null;',
   },
@@ -11342,6 +11609,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PermissionSelection',
     declaration: 'export interface PermissionSelection {\n    currentValue: string;\n}',
+  },
+  {
+    name: 'PermitAnswer',
+    declaration: 'export interface PermitAnswer extends PermitIdentity {\n    readonly allow: boolean;\n}',
+  },
+  {
+    name: 'PermitEffect',
+    declaration: 'export type PermitEffect = \'model\' | \'tool\' | \'job\' | \'activation\';',
+  },
+  {
+    name: 'PermitId',
+    declaration: 'export type PermitId = Branded<\'PermitId\'>;',
+  },
+  {
+    name: 'PermitIdentity',
+    declaration: 'export interface PermitIdentity {\n    readonly ref: CommandRef;\n    readonly permitId: PermitId;\n    readonly operationId: OperationId;\n    readonly effect: PermitEffect;\n}',
   },
   {
     name: 'PiAiChatTemplateKwarg',
@@ -11566,6 +11849,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PrincipalMap',
     declaration: 'export interface PrincipalMap {\n    owner: {\n        readonly kind: \'owner\';\n    };\n}',
+  },
+  {
+    name: 'PriorCommandState',
+    declaration: 'export type PriorCommandState = {\n    readonly state: \'none\';\n} | {\n    readonly state: \'cut\';\n    readonly ref: CommandRef;\n    readonly cut: CommandCut;\n} | {\n    readonly state: \'unresolved\';\n    readonly ref: CommandRef;\n    readonly abandoned: boolean;\n};',
   },
   {
     name: 'ProductEvent',
@@ -12352,6 +12639,38 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionChangeRequestsListener = (changeRequests: readonly SessionChangeRequest[]) => void;',
   },
   {
+    name: 'SessionCommandAddress',
+    declaration: 'export interface SessionCommandAddress {\n    readonly sessionId: SessionId;\n    readonly ref: import(\'@deepseek-ai/dsh-managed-command/wire\').CommandRef;\n}',
+  },
+  {
+    name: 'SessionCommandFrame',
+    declaration: 'export type SessionCommandFrame = ({\n    readonly kind: \'ready\';\n} & SessionCommandAddress) | {\n    readonly kind: \'permit\';\n    readonly sessionId: SessionId;\n    readonly request: import(\'@deepseek-ai/dsh-managed-command/wire\').PermitIdentity;\n} | ({\n    readonly kind: \'result\';\n    readonly result: import(\'@deepseek-ai/dsh-managed-command/wire\').ManagedCommandResult;\n} & SessionCommandAddress);',
+  },
+  {
+    name: 'SessionCommandOpenRequest',
+    declaration: 'export interface SessionCommandOpenRequest extends SessionCommandAddress {\n    readonly deadlineAt: number;\n    readonly content: readonly PromptContentPart[];\n    readonly clientTimeZone?: string;\n}',
+  },
+  {
+    name: 'SessionCommandOpenValue',
+    declaration: 'export type SessionCommandOpenValue = {\n    readonly opened: true;\n    readonly ref: import(\'@deepseek-ai/dsh-managed-command/wire\').CommandRef;\n    readonly messageId: MessageId;\n} | {\n    readonly opened: false;\n    readonly code: import(\'@deepseek-ai/dsh-managed-command/wire\').OpenRefusal;\n};',
+  },
+  {
+    name: 'SessionCommandPermitRequest',
+    declaration: 'export interface SessionCommandPermitRequest {\n    readonly sessionId: SessionId;\n    readonly answer: import(\'@deepseek-ai/dsh-managed-command/wire\').PermitAnswer;\n}',
+  },
+  {
+    name: 'SessionCommandStatus',
+    declaration: 'export type SessionCommandStatus = ({\n    readonly state: \'live\';\n    readonly phase: import(\'@deepseek-ai/dsh-managed-command/wire\').CommandPhase;\n    readonly poisoned: boolean;\n} & SessionCommandAddress) | ({\n    readonly state: \'result\';\n    readonly result: import(\'@deepseek-ai/dsh-managed-command/wire\').ManagedCommandResult;\n} & SessionCommandAddress) | {\n    readonly state: \'recorded\';\n    readonly sessionId: SessionId;\n    readonly prior: import(\'@deepseek-ai/dsh-managed-command/wire\').PriorCommandState;\n    readonly verification: \'root-log-only\';\n} | {\n    readonly state: \'unknown\';\n    readonly sessionId: SessionId;\n    readonly reason: \'not-retained\' | \'unavailable\';\n};',
+  },
+  {
+    name: 'SessionCommandStopRequest',
+    declaration: 'export interface SessionCommandStopRequest {\n    readonly sessionId: SessionId;\n    readonly request: import(\'@deepseek-ai/dsh-managed-command/wire\').StopCommandRequest;\n}',
+  },
+  {
+    name: 'SessionCommandStopValue',
+    declaration: 'export interface SessionCommandStopValue {\n    readonly state: import(\'@deepseek-ai/dsh-managed-command/wire\').StopState;\n    readonly result?: import(\'@deepseek-ai/dsh-managed-command/wire\').ManagedCommandResult;\n}',
+  },
+  {
     name: 'SessionConstructionOptions',
     declaration: 'export interface SessionConstructionOptions {\n    readonly mode: \'create\' | \'restore\';\n}',
   },
@@ -12390,6 +12709,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionDeletionReservation',
     declaration: 'export interface SessionDeletionReservation extends AsyncDisposable {\n    delete(): Promise<void>;\n    release(): Promise<void>;\n}',
+  },
+  {
+    name: 'SessionDurableAck',
+    declaration: 'export interface SessionDurableAck {\n    readonly liveFromSeq: SessionSeq;\n    readonly through: SessionEvent;\n}',
+  },
+  {
+    name: 'SessionDurableLog',
+    declaration: 'export interface SessionDurableLog {\n    encodedEntry(event: SessionEvent): Uint8Array;\n    acknowledge(): Promise<SessionDurableAck>;\n    entries?(options?: {\n        readonly signal?: AbortSignal;\n    }): AsyncIterable<Uint8Array>;\n    recoveryEntries?(options?: {\n        readonly signal?: AbortSignal;\n    }): AsyncIterable<Uint8Array>;\n}',
   },
   {
     name: 'SessionEndInput',
@@ -12952,6 +13279,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionTitleEventData {\n    readonly title: string;\n    readonly messageSeqs: SessionSeq[];\n    readonly source: SessionTitleSource;\n}',
   },
   {
+    name: 'SessionTitleHold',
+    declaration: 'export interface SessionTitleHold {\n    readonly ready: Promise<void>;\n    release(): Promise<void>;\n}',
+  },
+  {
     name: 'SessionTitleModelIdentity',
     declaration: 'export interface SessionTitleModelIdentity {\n    readonly provider: string;\n    readonly model: string;\n}',
   },
@@ -13400,12 +13731,28 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface StallProfileSummary {\n    readonly id: InspectorId<\'StallProfileId\'>;\n    readonly capturedAt: number;\n    readonly durationMs: number;\n}',
   },
   {
+    name: 'StopCause',
+    declaration: 'export type StopCause = \'user-cancel\' | \'lease-lost\' | \'deadline-exceeded\' | \'needs-human\';',
+  },
+  {
+    name: 'StopCommandRequest',
+    declaration: 'export interface StopCommandRequest {\n    readonly ref: CommandRef;\n    readonly stopId: StopId;\n    readonly cause: StopCause;\n}',
+  },
+  {
+    name: 'StopId',
+    declaration: 'export type StopId = Branded<\'StopId\'>;',
+  },
+  {
     name: 'StopShareRequest',
     declaration: 'export interface StopShareRequest {\n    readonly shareId: string;\n}',
   },
   {
     name: 'StopShareResult',
     declaration: 'export interface StopShareResult {\n    readonly ok: true;\n    readonly relay?: \'unreachable\';\n}',
+  },
+  {
+    name: 'StopState',
+    declaration: 'export type StopState = \'wrong-command\' | \'stopping\' | \'cut-sealed\' | \'cut\' | \'unresolved\';',
   },
   {
     name: 'StorageBackend',
@@ -13433,11 +13780,31 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentActivation',
-    declaration: 'export interface SubagentActivation {\n    readonly childId: SessionId;\n    readonly name: string;\n    readonly messageId?: MessageId;\n    readonly result: Promise<SubagentResult>;\n    dispose(): Promise<void>;\n}',
+    declaration: 'export interface SubagentActivation {\n    readonly childId: SessionId;\n    readonly name: string;\n    readonly messageId?: MessageId;\n    readonly result: Promise<SubagentResult>;\n    readonly completion?: Promise<SubagentCompletionReceipt> | undefined;\n    dispose(): Promise<void>;\n}',
+  },
+  {
+    name: 'SubagentActivationParticipant',
+    declaration: 'export interface SubagentActivationParticipant {\n    bind(binding: SubagentChildBinding): Promise<void>;\n    prepareReturn(request: SubagentAdmissionRequest, result: SubagentResult, message: UserMessage): Promise<SubagentReturnTicket>;\n    publishReturn(ticket: SubagentReturnTicket, publish: () => void): Promise<void>;\n    complete(receipt: SubagentCompletionReceipt): Promise<void>;\n    fail(receipt: SubagentCompletionReceipt, error: unknown): Promise<void>;\n}',
+  },
+  {
+    name: 'SubagentActivationPermit',
+    declaration: 'export interface SubagentActivationPermit {\n    readonly participant: SubagentActivationParticipant;\n    start<T>(starter: () => T): T;\n}',
   },
   {
     name: 'SubagentActivationSpec',
-    declaration: 'export interface SubagentActivationSpec extends Omit<SubagentStartRequest, \'label\' | \'signal\'> {\n    readonly provider: string;\n    readonly label: string;\n    readonly name?: string;\n    readonly childId?: SessionId;\n    readonly signal: AbortSignal;\n    readonly delivery: \'parent\' | \'caller\';\n}',
+    declaration: 'export interface SubagentActivationSpec extends Omit<SubagentStartRequest, \'label\' | \'signal\'> {\n    readonly toolCall?: SubagentToolCall;\n    readonly provider: string;\n    readonly label: string;\n    readonly name?: string;\n    readonly childId?: SessionId;\n    readonly signal: AbortSignal;\n    readonly delivery: \'parent\' | \'caller\';\n}',
+  },
+  {
+    name: 'SubagentAdmission',
+    declaration: 'export interface SubagentAdmission {\n    assertCurrent(request: SubagentAdmissionRequest): void;\n    prepare(request: SubagentAdmissionRequest): Promise<SubagentActivationPermit>;\n}',
+  },
+  {
+    name: 'SubagentAdmissionRegistration',
+    declaration: 'export interface SubagentAdmissionRegistration {\n    close(): void;\n    join(): Promise<readonly SubagentCompletionReceipt[]>;\n    dispose(): Promise<readonly SubagentCompletionReceipt[]>;\n}',
+  },
+  {
+    name: 'SubagentAdmissionRequest',
+    declaration: 'export interface SubagentAdmissionRequest {\n    readonly root: Agent;\n    readonly parent: Agent;\n    readonly session: Session;\n    readonly provider: SubagentProvider;\n    readonly runId: SubagentRunId;\n    readonly childId: SessionId;\n    readonly initialMessage: UserMessage;\n    readonly delivery: \'parent\';\n    readonly toolCall: SubagentToolCall;\n    readonly signal: AbortSignal;\n}',
   },
   {
     name: 'SubagentCapabilities',
@@ -13450,6 +13817,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SubagentCatalogRow',
     declaration: 'export type SubagentCatalogRow = {\n    readonly id: SessionId;\n    readonly activity: \'running\' | \'inactive\';\n} & KnownSubagentCatalogFields;',
+  },
+  {
+    name: 'SubagentChildBinding',
+    declaration: 'export interface SubagentChildBinding {\n    readonly request: SubagentAdmissionRequest;\n    readonly child: Agent;\n    readonly session: Session;\n    readonly writer: SessionDurableLog;\n}',
+  },
+  {
+    name: 'SubagentCompletionReceipt',
+    declaration: 'export interface SubagentCompletionReceipt {\n    readonly request: SubagentAdmissionRequest;\n    readonly state: \'not-started\' | \'joined\' | \'unresolved\';\n    readonly childAck?: SessionDurableAck;\n    readonly returnTicket?: SubagentReturnTicket;\n    readonly parentAck?: SessionDurableAck;\n}',
   },
   {
     name: 'SubagentDelivery',
@@ -13496,6 +13871,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SubagentResult {\n    readonly output: readonly ContentBlock[];\n    readonly diagnostic?: string;\n    readonly stopReason: SubagentStopReason;\n}',
   },
   {
+    name: 'SubagentReturnTicket',
+    declaration: 'export interface SubagentReturnTicket {\n    readonly request: SubagentAdmissionRequest;\n    readonly message: UserMessage;\n}',
+  },
+  {
     name: 'SubagentRun',
     declaration: 'export interface SubagentRun {\n    readonly id: SessionId;\n    readonly result: Promise<SubagentResult>;\n    dispose(): Promise<void>;\n}',
   },
@@ -13513,7 +13892,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentRuntime',
-    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    @Remote({ name: \'prompt\', resources: { session: request => request.childSessionId } })\n    async prompt(request: /* …truncated — full shape in source */',
+    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    attachAdmission(root: Agent, admission: SubagentAdmission): SubagentAdmissionRegistration;\n    completionOf(binding: SubagentChildBinding): Promise<SubagentCompletionReceipt>;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, /* …truncated — full shape in source */',
   },
   {
     name: 'SubagentSelectModelReceipt',
@@ -13538,6 +13917,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SubagentStopReasonMap',
     declaration: 'export interface SubagentStopReasonMap {\n    completed: \'completed\';\n    aborted: \'aborted\';\n    error: \'error\';\n    \'max-tokens\': \'max-tokens\';\n    refusal: \'refusal\';\n}',
+  },
+  {
+    name: 'SubagentToolCall',
+    declaration: 'export interface SubagentToolCall {\n    readonly callId: ToolCallId;\n    readonly rootCallId: ToolCallId;\n}',
   },
   {
     name: 'SubprocessCollect',
@@ -14136,6 +14519,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface TurnEndReasonMap {\n    completed: {\n        kind: \'completed\';\n    };\n    aborted: {\n        kind: \'aborted\';\n        reason: TurnEndCancelCause;\n    };\n    blocked: {\n        kind: \'blocked\';\n    };\n    error: {\n        kind: \'error\';\n        error: LlmFailure;\n    };\n    \'max-tokens\': {\n        kind: \'max-tokens\';\n    };\n    interrupted: {\n        kind: \'interrupted\';\n    };\n    forked: {\n        kind: \'forked\';\n    };\n}',
   },
   {
+    name: 'TurnStart',
+    declaration: 'export interface TurnStart {\n    readonly sessionId: SessionId;\n    readonly startSeq: SessionSeq;\n    readonly messageId: MessageId;\n    readonly operationId: OperationId;\n}',
+  },
+  {
     name: 'TurnStartInput',
     declaration: 'export interface TurnStartInput {\n    text: string;\n    turnId: string;\n    agentId?: string;\n}',
   },
@@ -14302,6 +14689,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'UiRenderResult',
     declaration: 'export type UiRenderResult = UiNode;',
+  },
+  {
+    name: 'UnresolvedCode',
+    declaration: 'export type UnresolvedCode = \'capacity-exceeded\' | \'append-failed\' | \'flush-failed\' | \'operation-lost\' | \'work-unsettled\' | \'aborted-externally\';',
   },
   {
     name: 'UpdateBundleOptions',

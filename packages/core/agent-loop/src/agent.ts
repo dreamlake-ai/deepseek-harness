@@ -18,11 +18,12 @@ import type {
   RequestFinishAction,
 } from '@deepseek-ai/dsh-agent'
 import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
-import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmCallConfig, Message, MessageId, ToolCallId, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
 import {
   LlmError,
   createAssistantMessage,
   createDeveloperMessage,
+  freezeMessage,
   errorChain,
   markAgentLoopRequest,
 } from '@deepseek-ai/dsh-llm'
@@ -353,6 +354,14 @@ export class ReactLoopAgent implements Agent {
         this.session.append('step/start', { turn, step })
         phase.step = step
         const toolRecovery = new ToolCallRecovery()
+        const reservedResults = new Map<ToolCallId, MessageId>()
+        let reservationConflict = false
+        const stopReservations = this.ctx.on('tools/result-reserved', (reservation) => {
+          if (reservation.agent !== this || reservation.session !== this.session
+            || reservation.turn !== turn || reservation.step !== step) return
+          if (reservedResults.has(reservation.callId)) { reservationConflict = true; return }
+          reservedResults.set(reservation.callId, reservation.messageId)
+        })
         const stopRecovery = this.ctx.on('session/event', (session, event) => {
           if (session === this.session) toolRecovery.observe(event)
         })
@@ -365,8 +374,13 @@ export class ReactLoopAgent implements Agent {
           if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
         } catch (error: unknown) {
           try {
+            if (reservationConflict) throw /* plain-error: One tool call must have exactly one live result identity. */ new Error('Conflicting live tool-result reservations')
             for (const event of toolRecovery.results()) {
-              this.session.append('tool/result', event.data, {
+              const messageId = reservedResults.get(event.data.message.toolCallId)
+              const data = messageId === undefined ? event.data : {
+                ...event.data, message: freezeMessage({ ...event.data.message, id: messageId }),
+              }
+              this.session.append('tool/result', data, {
                 surfaceOp: 'append',
                 ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
               })
@@ -377,6 +391,7 @@ export class ReactLoopAgent implements Agent {
           throw error
         } finally {
           stopRecovery()
+          stopReservations()
           this.session.append('step/end', { turn, step })
         }
         signal.throwIfAborted()
@@ -425,6 +440,48 @@ export class ReactLoopAgent implements Agent {
     return true
   }
 
+  /** Admit each exact final prepared message, with a fresh driver fence at append. */
+  private async appendPreparedMessage(message: UserMessage, turn: number, step: number, signal: AbortSignal): Promise<void> {
+    let open = true, admitted = false
+    const checks: (() => void)[] = []
+    const assertCurrent = () => {
+      signal.throwIfAborted()
+      if (!open || this.phase.kind !== 'running' || this.phase.turn !== turn || this.phase.step !== step
+        || this.phase.abort.signal !== signal) throw new Error('runtime context lost its active step')
+    }
+    try {
+      assertCurrent()
+      await this.dispatch.waterfall('agent/runtime-context-admission', {
+        message, turn, step, signal,
+        install(check) {
+          assertCurrent()
+          if (typeof check !== 'function' || checks.length >= 64) throw new Error('runtime context authority limit')
+          checks.push(check)
+        },
+      }, () => {
+        assertCurrent()
+        if (admitted) throw new Error('runtime context already admitted')
+        admitted = true
+        return Promise.resolve()
+      })
+      assertCurrent()
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- the awaited middleware may refuse its continuation.
+      if (!admitted) throw new Error('runtime context admission refused')
+      for (const check of checks) {
+        // oxlint-disable-next-line typescript/no-confusing-void-expression -- reject async callbacks accepted by the void type.
+        const outcome: unknown = check()
+        if ((typeof outcome === 'object' && outcome !== null) || typeof outcome === 'function') {
+          if (typeof Reflect.get(outcome, 'then') === 'function') {
+            void Promise.resolve(outcome).catch(() => undefined)
+            throw new Error('runtime context authority must be synchronous')
+          }
+        }
+      }
+      assertCurrent()
+      this.session.append('user/message', message, { surfaceOp: 'append' })
+    } finally { open = false }
+  }
+
   private async step(decision: Extract<PreparedStep, { kind: 'enter' }>): Promise<StepEndReason | null> {
     /* v8 ignore next -- private callers establish the running phase before executing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": step outside running phase`)
@@ -451,16 +508,16 @@ export class ReactLoopAgent implements Agent {
         for (const message of decision.messages) {
           if (message.source.kind === 'runtime-context') {
             if (context !== undefined && !contextAdmitted) {
-              this.session.append('user/message', context, { surfaceOp: 'append' })
+              await this.appendPreparedMessage(context, turn, step, signal)
               contextAdmitted = true
             }
           } else {
-            this.session.append('user/message', message, { surfaceOp: 'append' })
+            await this.appendPreparedMessage(message, turn, step, signal)
           }
         }
       }
       if (context !== undefined && !contextAdmitted) {
-        this.session.append('user/message', context, { surfaceOp: 'append' })
+        await this.appendPreparedMessage(context, turn, step, signal)
       }
       firstAttempt = false
       const request = this.buildRequest(config, preparedCall, assembly.tools, { turn, step }, startsRequestSeries, signal)

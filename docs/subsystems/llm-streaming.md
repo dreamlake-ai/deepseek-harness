@@ -1343,6 +1343,26 @@ The provider topology changed: an adapter registered or unregistered routes, or 
 
 Source: [`packages/llm/llm/src/types.ts`](../../packages/llm/llm/src/types.ts)
 
+<a id="llmdispatch-admission--parallel"></a>
+
+#### `llm/dispatch-admission` — parallel
+
+Collect final synchronous guards after adapter preparation and request projection. Every listener joins before dispatch. The guarded starter constructs the stream and calls its first next(); later failures join that work before disposing guards.
+
+```ts cordis-catalog
+/**
+ * Collect final synchronous guards after adapter preparation and request projection.
+ * Every listener joins before dispatch. The guarded starter constructs the stream and
+ * calls its first next(); later failures join that work before disposing guards.
+ * @param options - final adapter request before adding admission cancellation.
+ * @param install - registers a guard only while listener collection is open.
+ * @mode parallel
+ */
+'llm/dispatch-admission'(this: LlmRuntime, options: GenerateOptions, install: (guard: DispatchGuard) => void): void | Promise<void>
+```
+
+Source: [`packages/llm/llm/src/index.ts`](../../packages/llm/llm/src/index.ts)
+
 <a id="llmmodels-updated--emit"></a>
 
 #### `llm/models-updated` — emit

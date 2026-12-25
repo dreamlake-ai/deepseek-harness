@@ -86,6 +86,19 @@ describe('dsh-tool-subagent', () => {
     expect(text(result)).toMatch(/^started subagent /)
   })
 
+  it('forwards exact execution IDs without adding model tool arguments', async () => {
+    const ctx = await setup({ provider: 'mock' })
+    const parent = modelSelectionSetupAgent(ctx)
+    const start = vi.spyOn(ctx.subagents, 'startActivation')
+    const callId = brandString<ToolCallId>('attributed-child')
+    const result = await executeToolFixture(ctx, {
+      signal: testToolSignal, callId, agent: parent, name: 'subagent',
+      arguments: { description: 'generated task', prompt: 'generated input' },
+    })
+    expect(result.isError).toBe(false)
+    expect(start.mock.calls[0]?.[0].toolCall).toEqual({ callId, rootCallId: callId })
+  })
+
   it('starts the child in the parent directory without changing it', async () => {
     let childCwd: string | undefined
     const ctx = await setup({ provider: 'mock' }, {

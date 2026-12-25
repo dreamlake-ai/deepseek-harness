@@ -1,5 +1,10 @@
 /** Session Remote owner: cold reads, explicit Agent commands, and live control state. */
 
+import { parseStopCommandRequest } from '@deepseek-ai/dsh-managed-command'
+import { ManagedSessionCommands } from './managed-command.ts'
+import type { SessionCommandAddress, SessionCommandFrame, SessionCommandOpenRequest, SessionCommandOpenValue, SessionCommandPermitRequest, SessionCommandStopRequest, SessionCommandStopValue, SessionCommandStatus } from './types.ts'
+import type { SessionRequestId } from './types.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -108,6 +113,7 @@ export class SessionController extends TypertRemoteService {
   private webController!: WebController
 
   private agents!: ApiSessionAgentController
+  private managed!: ManagedSessionCommands
   private commands!: SessionCommandController
   private controlState!: SessionControlController
   private listState!: ApiSessionList
@@ -126,10 +132,20 @@ export class SessionController extends TypertRemoteService {
   protected async [Service.init](): Promise<void> {
     const ctx = this.ctx
     ctx.typert.resources.register('session', { resolve: resolveSessionResource })
-    this.agents = new ApiSessionAgentController(ctx)
+    let persistenceContext: Context | undefined
+    this.managed = new ManagedSessionCommands(ctx, () => persistenceContext)
+    ctx.inject(['sessionPersistence', 'agents', 'sessions'], (scoped) => {
+      persistenceContext = scoped
+      scoped.effect(() => async () => {
+        if (persistenceContext === scoped) persistenceContext = undefined
+        await this.managed.closeContext(scoped)
+      }, 'sessionController.managedPersistence')
+    })
+    this.agents = new ApiSessionAgentController(ctx, (id) => { this.managed.assertOrdinary(id) })
     this.agents.initialize()
     this.commands = new SessionCommandController(ctx, this.agents, process.cwd())
     ctx.effect(() => ctx.fileUploads.registerAgentResolver(async (sessionId) => {
+      this.managed.assertOrdinary(sessionId)
       const result = await this.agents.resolveAgent(sessionId)
       if ('error' in result) throw result.error
       return result.agent
@@ -190,6 +206,7 @@ export class SessionController extends TypertRemoteService {
     const sessionId = observation.header.id
     const task = (async () => {
       using ownedObservation = observation
+      this.managed.assertOrdinary(sessionId)
       const result = await this.agents.resolveObservedAgent(ownedObservation)
       if ('error' in result) this.ctx.emit('api-session/error', sessionId, result.error.message)
     })().catch((error: unknown) => {
@@ -205,6 +222,7 @@ export class SessionController extends TypertRemoteService {
    * @returns the live Agent or the stable Session-domain failure.
    */
   resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult> {
+    this.managed.assertOrdinary(sessionId)
     return this.agents.resolveAgent(sessionId)
   }
 
@@ -241,6 +259,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('create')
   create(request: SessionCreateRequest): Promise<SessionCreateValue> {
+    if (request.sessionId !== undefined) this.managed.assertOrdinary(request.sessionId)
     return this.commands.create(request)
   }
 
@@ -251,6 +270,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('selectModel')
   selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
+    this.managed.assertOrdinary(request.sessionId)
     return this.commands.selectModel(request)
   }
 
@@ -261,6 +281,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('rename')
   rename(request: SessionRenameRequest): Promise<SessionRenameValue> {
+    this.managed.assertOrdinary(request.sessionId)
     return this.commands.rename(request)
   }
 
@@ -273,6 +294,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('fork')
   fork(request: SessionForkRequest): Promise<SessionForkValue> {
+    this.managed.assertOrdinary(request.sessionId)
     return this.commands.fork(request)
   }
 
@@ -300,6 +322,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('prompt')
   async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue> {
+    this.managed.assertOrdinary(request.sessionId)
     signal.throwIfAborted()
     if (request.content.length > 0 && !hasPromptContent(request.content)) {
       throw new RemoteError('gateway/bad-request', 'prompt content must include non-whitespace text or an attachment', {})
@@ -326,6 +349,69 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
+   * Reserve managed authority on this exact Remote connection.
+   * @param request - root and command identity.
+   * @param signal - stream lifetime.
+   * @returns bounded control frames and joined finalization.
+   */
+  @Remote({ mode: 'stream' })
+  commandObserve(request: SessionCommandAddress, signal: AbortSignal): AsyncIterable<SessionCommandFrame> {
+    return this.managed.observe(this.ctx.invocation, request, signal)
+  }
+
+  /**
+   * Open one immutable managed input.
+   * @param request - exact command and prompt.
+   * @returns ledger admission, not completion.
+   */
+  @Remote('commandOpen')
+  async commandOpen(request: SessionCommandOpenRequest): Promise<SessionCommandOpenValue> {
+    const zone = request.clientTimeZone === undefined ? undefined : canonicalClientTimeZone(request.clientTimeZone)
+    if (request.clientTimeZone !== undefined && zone === undefined) throw new RemoteError('session/invalid-time-zone', 'Invalid clientTimeZone', { value: request.clientTimeZone })
+    const { ref } = parseStopCommandRequest({ ref: request.ref, stopId: 'validation', cause: 'user-cancel' })
+    const requestId = brandString<SessionRequestId>(ref.requestId)
+    const source: MessageSource = { kind: 'user', rpcId: requestId, ...(zone === undefined ? {} : { clientTimeZone: zone }) }
+    return this.managed.open(this.ctx.invocation, { sessionId: request.sessionId, ref }, request.deadlineAt, async (current) => {
+      current()
+      const prepared = await this.agents.managedAgent(request.sessionId, current)
+      try {
+        const input = await this.commands.managedInput(prepared.agent, { sessionId: request.sessionId, requestId, mode: 'queue', content: request.content }, source, current)
+        return { ...input, ready: prepared.release, releaseOwned: prepared.dispose }
+      } catch (error: unknown) { await prepared.dispose(); throw error }
+    })
+  }
+
+  /**
+   * Answer only an offered permit on its owning connection.
+   * @param request - complete permit identity.
+   * @returns whether the ledger accepted it.
+   */
+  @Remote('commandPermit')
+  commandPermit(request: SessionCommandPermitRequest): { readonly accepted: boolean } {
+    return this.managed.permit(this.ctx.invocation, request)
+  }
+
+  /**
+   * Join an explicit exact-command stop.
+   * @param request - retained stop identity.
+   * @returns existing ledger stop state.
+   */
+  @Remote('commandStop')
+  commandStop(request: SessionCommandStopRequest): Promise<SessionCommandStopValue> {
+    return this.managed.stop(this.ctx.invocation, request)
+  }
+
+  /**
+   * Observe without implicit Agent resume or writer acquisition.
+   * @param request - retained command.
+   * @returns known state or explicit uncertainty.
+   */
+  @Remote('commandStatus')
+  commandStatus(request: SessionCommandAddress): SessionCommandStatus {
+    return this.managed.status(this.ctx.invocation, request)
+  }
+
+  /**
    * Read one image from the attachment store after gateway authorization.
    * @param request - image reference and gateway permission scope; Session existence is not checked.
    * @returns the durable attachment reference and base64-encoded bytes.
@@ -342,6 +428,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('updateQueue')
   updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue> {
+    this.managed.assertOrdinary(request.sessionId)
     return this.commands.updateQueue(request)
   }
 
@@ -352,6 +439,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('resumeQueue')
   resumeQueue(request: SessionResumeQueueRequest): Promise<SessionResumeQueueValue> {
+    this.managed.assertOrdinary(request.sessionId)
     return this.commands.resumeQueue(request)
   }
 
@@ -362,6 +450,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('cancel')
   cancel(request: SessionCancelRequest): SessionCancelValue {
+    this.managed.assertOrdinary(request.sessionId)
     return this.commands.cancel(request)
   }
 

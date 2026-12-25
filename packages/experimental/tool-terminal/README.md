@@ -61,7 +61,7 @@ The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-a
 
 ### Background sends
 
-`terminal_send(run_in_background: true)` returns a job id immediately instead of waiting. The job is collected with `job_output`, which waits and reads incremental output, and stopped with `job_kill`, which delivers a real `SIGINT` to the foreground process group. Background mode fails before writing input when the jobs surface is absent.
+`terminal_send(run_in_background: true)` awaits job admission, then returns a job id without waiting for the send to finish. The job is collected with `job_output`, which waits and reads incremental output, and stopped with `job_kill`, which delivers a real `SIGINT` to the foreground process group. Background mode fails before writing input when the jobs surface is absent. `startAdmitted` retains the exact owner and tool-call identity and checks caller cancellation before `startSend`. Refusal, cancellation or unknown startup never resends the input through the foreground path. Providers without awaited admission must refuse.
 
 ### Observable outcomes and failures
 

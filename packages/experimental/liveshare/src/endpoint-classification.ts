@@ -110,6 +110,11 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'account/watchExpiry': 'owner-only', // owner account and sign-in; the served page never reads it
   'commands/execute': 'owner-only', // owner executes a slash command
   'job/kill': 'owner-only', // owner background jobs
+  'session/commandObserve': 'owner-only',
+  'session/commandOpen': 'owner-only',
+  'session/commandPermit': 'owner-only',
+  'session/commandStop': 'owner-only',
+  'session/commandStatus': 'owner-only',
   'session/create': 'owner-only', // owner creates a Session
   'models/initializeDefaultModel': 'owner-only', // owner initializes the deployment default model
   'desktopFiles/open': 'owner-only', // owner opens or reveals a Host path on the desktop

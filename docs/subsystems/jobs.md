@@ -382,6 +382,8 @@ type JobEvent =
      * aborted before the settlement does not count.
      */
     readonly awaited: boolean
+    /** Managed completion belongs exclusively to the retained joined controller, including refusal. */
+    readonly completion?: 'managed'
   }
   | {
     readonly type: 'output'
@@ -494,6 +496,43 @@ Implementations must honor these semantics:
 abstract start(spec: JobSpec): JobId
 
 /**
+ * Register exact-owner admission. Providers without this capability refuse;
+ * synchronous start must refuse this owner until joined detachment.
+ * @param owner - exact live Agent, not only its Session id.
+ * @param admission - trusted durable admission and resource-accounting port.
+ * @returns effect-scoped disposer; pending or unjoined work keeps refusal active.
+ */
+attachAdmission(owner: Agent, admission: JobAdmission): () => void
+
+/**
+ * Reserve identity before awaited admission, then revalidate and invoke one
+ * synchronous starter. Never retry after an unknown startup outcome.
+ * @param spec - immutable registration inputs and deferred synchronous producer.
+ * @param signal - cancellation checked after awaits and before starting work.
+ * @returns the issued job id after admission and registration.
+ */
+startAdmitted(spec: JobSpec, signal?: AbortSignal): Promise<JobId>
+
+/**
+ * Publish a retained completion through its exact original admission owner.
+ * @param id - registry-issued job identity.
+ * @param owner - original Agent object.
+ * @param message - input with the preissued completion identity.
+ * @param publish - synchronous insertion of the supplied immutable message.
+ * @returns retained publication receipt, never model-consumption evidence.
+ */
+publishCompletion(id: JobId, owner: Agent, message: UserMessage, publish: (canonicalMessage: UserMessage) => void): Promise<CompletionReceipt>
+
+/**
+ * Register collection without waiting for the current tool to publish its result.
+ * @param id - registry-issued job identity.
+ * @param owner - original Agent object.
+ * @param toolCall - actual current root tool call.
+ * @returns a ticket joined by the registry, not by the tool body.
+ */
+trackCollection(id: JobId, owner: Agent, toolCall: Readonly<JobToolCall>): CompletionTicket
+
+/**
  * List caller-owned and unowned jobs in registration order.
  * @param caller - reading session; omission sees only unowned jobs.
  * @returns fresh projections.
@@ -580,12 +619,13 @@ abstract remove(id: JobId, caller?: SessionId): void
  * owners its registering context's scope covers, and {@link start} refuses an
  * owner no attached controller serves.
  * @param name - diagnostic label; duplicate names remain independent.
+ * @param completion - optional joined completion port required for managed owners.
  * @returns disposer that detaches this controller.
  */
-abstract attachController(name: string): () => void
+abstract attachController(name: string, completion?: JobCompletionController): () => void
 ```
 
-Types: [SessionId](core.md)
+Types: [Agent](core.md) · [SessionId](core.md) · [UserMessage](session.md)
 
 Source: [`packages/jobs/jobs/src/index.ts`](../../packages/jobs/jobs/src/index.ts)
 <!-- END GENERATED cordis-surface -->

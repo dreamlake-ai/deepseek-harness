@@ -184,9 +184,20 @@ interface ActiveProviderWork extends PendingAutomaticWork {
   readonly signal: AbortSignal
 }
 
+/** A title admission hold belongs to one exact live Session and service generation. */
+export interface SessionTitleHold {
+  /** Settles only after previously launched title work actually joins. */
+  readonly ready: Promise<void>
+  /** Join before releasing this token; never regenerate skipped work. */
+  release(): Promise<void>
+}
+
 /** Mutable concurrency state scoped to one live session. */
 interface SessionTitleWorkState {
   revision: number
+  admission: number
+  readonly holds: Set<object>
+  readonly tasks: Set<Promise<unknown>>
   fallback?: Promise<SessionTitleSnapshot | undefined>
   pending?: PendingAutomaticWork
   active?: ActiveProviderWork
@@ -394,7 +405,9 @@ export class SessionTitleService extends Service {
     ctx.on('session/event', (session, event) => {
       switch (event.type) {
         case 'user/message':
-          return this.onUserMessage(session, event)
+          // Loading observers wait for this same fiber; joining them in its teardown would self-deadlock.
+          return this.ownerFiber.state === FiberState.LOADING ? this.onUserMessage(session, event)
+            : this.track(this.onUserMessage(session, event), undefined, session)
         case 'request/header':
           this.onRequestHeader(session, event)
           break
@@ -434,6 +447,34 @@ export class SessionTitleService extends Service {
   }
 
   /**
+   * Close title admission synchronously and abort and join this Session's existing work.
+   * @param session - exact live Session in this service's store.
+   * @returns an independent hold; manual rename/refresh refuse until every hold releases.
+   */
+  hold(session: Session): SessionTitleHold {
+    this.assertServiceActive()
+    if (this.ctx.sessions.get(session.id) !== session) throw new Error('Title hold requires its exact live Session')
+    const state = this.stateFor(session), token = {}
+    state.holds.add(token); state.admission++
+    this.supersede(state, 'session title admission held')
+    const ready = this.drainHeld(state.tasks)
+    let releasing: Promise<void> | undefined
+    return Object.freeze({ ready, release: () => releasing ??= (async () => {
+      await ready
+      state.holds.delete(token)
+    })() })
+  }
+
+  private assertAdmission(session: Session): void {
+    if (this.work.get(session)?.holds.size) throw new Error('Session title admission is held')
+  }
+  private admitted(session: Session, admission: number): boolean {
+    const state = this.work.get(session)
+    return this.serviceActive() && this.ctx.sessions.get(session.id) === session
+      && state?.admission === admission && state.holds.size === 0
+  }
+
+  /**
    * Read the latest folded title from one live or replayed session through
    * the host-only snapshot projection.
    * @param session - session whose log is the title source of truth.
@@ -456,6 +497,7 @@ export class SessionTitleService extends Service {
    */
   rename(session: Session, title: string): SessionTitleSnapshot {
     this.assertServiceActive()
+    this.assertAdmission(session)
     if (this.ctx.sessions.get(session.id) !== session) {
       throw new Error(`session "${session.id}" is not live in this store`)
     }
@@ -486,6 +528,7 @@ export class SessionTitleService extends Service {
   async refresh(session: Session, signal?: AbortSignal): Promise<SessionTitleSnapshot | undefined> {
     signal?.throwIfAborted()
     this.assertServiceActive()
+    this.assertAdmission(session)
     if (this.ctx.sessions.get(session.id) !== session) {
       throw new Error(`session "${session.id}" is not live in this store`)
     }
@@ -515,7 +558,7 @@ export class SessionTitleService extends Service {
     }, state, signal)
     const config = session.requestHeader()?.config
     const route = config === undefined ? undefined : { provider: config.provider, model: config.model }
-    return this.startProvider(session, work, route)
+    return this.track(this.startProvider(session, work, route), undefined, session)
   }
 
   /**
@@ -555,9 +598,11 @@ export class SessionTitleService extends Service {
   /** Schedule current-provider work; activation-time messages only request the fallback. */
   private async onUserMessage(session: Session, event: Extract<SessionEvent, { type: 'user/message' }>): Promise<void> {
     if (event.data.source.kind !== 'user' || sessionTitleUserMessageOf(event) === undefined) return
+    const admission = this.stateFor(session).admission
+    if (this.work.get(session)?.holds.size) return
     if (this.ownerFiber.state === FiberState.LOADING) {
       await this.ownerFiber.await()
-      if (this.serviceActive() && this.ctx.sessions.get(session.id) === session) await this.ensureFallback(session)
+      if (this.admitted(session, admission)) await this.ensureFallback(session)
       return
     }
     if (!this.serviceActive()) return
@@ -574,7 +619,7 @@ export class SessionTitleService extends Service {
         state.pending = { registration, revision, throughSeq: event.seq }
       }
     }
-    this.defer(async () => {
+    this.defer(session, async () => {
       try {
         await this.ensureFallback(session)
       } catch (error: unknown) {
@@ -620,7 +665,7 @@ export class SessionTitleService extends Service {
     route: SessionTitleModelIdentity,
   ): void {
     delete state.pending
-    this.defer(async () => {
+    this.defer(session, async () => {
       if (this.registration !== pending.registration
         || pending.registration.closing
         || this.work.get(session) !== state
@@ -739,6 +784,7 @@ export class SessionTitleService extends Service {
   /** Fail a completion whose provider, revision, session, or signal is stale. */
   private assertCurrent(session: Session, work: ActiveProviderWork): void {
     this.assertServiceActive()
+    this.assertAdmission(session)
     work.signal.throwIfAborted()
     const state = this.work.get(session)
     /* v8 ignore next -- every supported supersession, provider disposal, and session disposal aborts
@@ -778,7 +824,7 @@ export class SessionTitleService extends Service {
   private stateFor(session: Session): SessionTitleWorkState {
     let state = this.work.get(session)
     if (state === undefined) {
-      state = { revision: 0 }
+      state = { revision: 0, admission: 0, holds: new Set(), tasks: new Set() }
       this.work.set(session, state)
     }
     return state
@@ -789,24 +835,38 @@ export class SessionTitleService extends Service {
   }
 
   /** Queue detached service work and retain it through service disposal. */
-  private defer(task: () => Promise<void>): void {
+  private defer(session: Session, task: () => Promise<void>): void {
+    const admission = this.stateFor(session).admission
     const run = Promise.resolve().then(async () => {
-      if (!this.serviceActive()) return
+      if (!this.admitted(session, admission)) return
       await task()
     })
-    void this.track(run)
+    void this.track(run, undefined, session)
   }
 
   /** Retain one promise until settlement for service and optional provider teardown. */
-  private track<T>(run: Promise<T>, registration?: ProviderRegistration): Promise<T> {
+  private track<T>(run: Promise<T>, registration?: ProviderRegistration, session?: Session): Promise<T> {
+    const tasks = session === undefined ? undefined : this.stateFor(session).tasks
+    tasks?.add(run)
     this.inFlight.add(run)
     registration?.active.add(run)
     const settled = (): void => {
+      tasks?.delete(run)
       this.inFlight.delete(run)
       registration?.active.delete(run)
     }
     void run.then(settled, settled)
     return run
+  }
+
+  private async drainHeld(tasks: Set<Promise<unknown>>): Promise<void> {
+    const errors: unknown[] = []
+    while (tasks.size > 0) {
+      for (const outcome of await Promise.allSettled([...tasks])) {
+        if (outcome.status === 'rejected') errors.push(outcome.reason)
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Held title work failed while joining')
   }
 
   /** Await every current and settling promise in one lifecycle registry. */
@@ -851,6 +911,7 @@ export class SessionTitleService extends Service {
    * re-check. An underivable fallback (empty after the caps) appends nothing.
    */
   private appendFallback(session: Session, first: SessionTitleUserMessage): void {
+    this.assertAdmission(session)
     const title = fallbackSessionTitle(first.text, this.config.fallbackMaxWords, this.config.fallbackMaxBytes)
     if (title.length === 0) return
     session.append('session/title', {
@@ -875,7 +936,9 @@ export class SessionTitleService extends Service {
     if (title.length === 0) return undefined
     const state = this.stateFor(session)
     if (state.fallback !== undefined) return state.fallback
+    const admission = state.admission
     const fallback = Promise.resolve().then(() => {
+      if (!this.admitted(session, admission)) return undefined
       this.assertServiceActive()
       if (this.ctx.sessions.get(session.id) !== session) {
         throw new Error(`session "${session.id}" is not live in this store`)
@@ -891,7 +954,7 @@ export class SessionTitleService extends Service {
     })
     state.fallback = fallback
     try {
-      return await fallback
+      return await this.track(fallback, undefined, session)
     } finally {
       delete state.fallback
     }

@@ -26,7 +26,7 @@ import {
   SessionAlreadyExistsError, SessionPersistenceNotFoundError,
   SESSION_FORK_INHERITED_COUNT_MISMATCH, assertStoredId, checkForkSource, materializeCreateHeader, sessionFormatVersionRefusal,
   validateStoredEvents,
-  type SessionAccess, type SessionHandle,
+  type SessionAccess, type SessionDurableLog, type SessionHandle,
   type SessionHandleReadResult,
   type SessionLocation, type SessionPersistenceCreateOptions,
   type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
@@ -35,13 +35,14 @@ import {
   type SessionDeletionReservation, type SessionPersistenceCapabilities,
   type SessionPersistenceReserveDeletionOptions,
 } from '@deepseek-ai/dsh-session-persistence'
+import { readDurableEntries } from './durable-replay.ts'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState } from './storage.ts'
 import { SessionWriteLease } from './lease.ts'
 import { isDeletionResidue, JsonlSessionDeletionReservation, type JsonlDeletionOwner } from './deletion.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionId, SessionHeader, SessionOrigin, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionId, SessionHeader, SessionOrigin, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
 import {
   assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath, logPath, logSuffix,
   parseGenerationLogFilename, projectDir, scanLog, sessionDir, SessionLogScanner, toHeaderLine,
@@ -661,6 +662,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return this.tracker.flushAll()
   }
 
+  override durableLog(session: Session): SessionDurableLog | undefined {
+    return this.tracker.durableLog(session)
+  }
+
   /**
    * Observe one stored session without reading its event log.
    * @param id - the stored session to observe.
@@ -1137,6 +1142,25 @@ export class JsonlSessionPersistence extends SessionPersistence {
       `${reason} (raw log: ${selected.sourcePath})`,
       { kind: 'jsonl', path: selected.sourcePath },
     )
+  }
+
+  /**
+   * Select and read the current artifact without flushing or repairing it.
+   * @param id - exact owning Session identity.
+   * @param through - previously acknowledged last sequence.
+   * @param signal - optional cancellation.
+   * @returns bounded original event rows.
+   */
+  async *durableEntries(id: SessionId, through: number, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+    const path = await this.resolveCurrentLog(id, signal)
+    signal?.throwIfAborted()
+    if (path === undefined) throw new SessionPersistenceNotFoundError(id)
+    yield* readDurableEntries(path, id, through, signal)
+    // The selected inode can remain unchanged while another generation or
+    // project becomes authoritative. Completion requires fresh selection too.
+    const currentPath = await this.resolveCurrentLog(id, signal)
+    signal?.throwIfAborted()
+    if (currentPath !== path) throw new SessionPersistenceCorruptionError('bounded durable replay refused: current artifact selection changed', {})
   }
 
   /**

@@ -1347,6 +1347,42 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
 @Remote('prompt') async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>
 
 /**
+ * Reserve managed authority on this exact Remote connection.
+ * @param request - root and command identity.
+ * @param signal - stream lifetime.
+ * @returns bounded control frames and joined finalization.
+ */
+@Remote({ mode: 'stream' }) commandObserve(request: SessionCommandAddress, signal: AbortSignal): AsyncIterable<SessionCommandFrame>
+
+/**
+ * Open one immutable managed input.
+ * @param request - exact command and prompt.
+ * @returns ledger admission, not completion.
+ */
+@Remote('commandOpen') async commandOpen(request: SessionCommandOpenRequest): Promise<SessionCommandOpenValue>
+
+/**
+ * Answer only an offered permit on its owning connection.
+ * @param request - complete permit identity.
+ * @returns whether the ledger accepted it.
+ */
+@Remote('commandPermit') commandPermit(request: SessionCommandPermitRequest): { readonly accepted: boolean }
+
+/**
+ * Join an explicit exact-command stop.
+ * @param request - retained stop identity.
+ * @returns existing ledger stop state.
+ */
+@Remote('commandStop') commandStop(request: SessionCommandStopRequest): Promise<SessionCommandStopValue>
+
+/**
+ * Observe without implicit Agent resume or writer acquisition.
+ * @param request - retained command.
+ * @returns known state or explicit uncertainty.
+ */
+@Remote('commandStatus') commandStatus(request: SessionCommandAddress): SessionCommandStatus
+
+/**
  * Read one image from the attachment store after gateway authorization.
  * @param request - image reference and gateway permission scope; Session existence is not checked.
  * @returns the durable attachment reference and base64-encoded bytes.

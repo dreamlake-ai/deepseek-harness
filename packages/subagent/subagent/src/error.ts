@@ -11,6 +11,10 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
  * reuse one only when the consumer action is the same.
  */
 export type SubagentErrorCode =
+  /** Managed child authorization or identity changed; no ordinary fallback. */
+  | 'ADMISSION_REFUSED'
+  /** A managed creation, writer or return could not be joined with exact evidence. */
+  | 'COMPLETION_UNCONFIRMED'
   /** A provider registration or a request needs a capability the selected backend lacks. */
   | 'UNSUPPORTED_CAPABILITY'
   /** A provider with the same name is already registered. */

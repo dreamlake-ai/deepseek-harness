@@ -1133,7 +1133,13 @@ describe('completion notices', () => {
     const p = producer({ owner: owner.id, kind: 'test-task' })
     ctx.jobs.start(p.spec)
 
+    const waiting = Promise.withResolvers<boolean>()
+    const wait = ctx.jobs.wait.bind(ctx.jobs)
+    vi.spyOn(ctx.jobs, 'wait').mockImplementation((...args) => {
+      const result = wait(...args); waiting.resolve(true); return result
+    })
     const pending = call(ctx, 'job_output', { job_id: startedId(ctx, 'test-task-1'), wait: true }, owner)
+    await waiting.promise
     p.settle({ status: 'completed', result: 'answer' })
     expect(text(await pending)).toContain('answer')
     await tick()

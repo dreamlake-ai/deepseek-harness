@@ -265,7 +265,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         if (jobs === undefined) throw new ToolContextUnavailableError('background terminal sends require @deepseek-ai/dsh-jobs and @deepseek-ai/dsh-tool-jobs')
         let cancelRequested = false
         let operation: TerminalSendOperation | undefined
-        const jobId = jobs.start({
+        const jobId = await jobs.startAdmitted({
           kind: 'pty-send',
           label: `${id}: ${args.text || '(input)'}`,
           toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
@@ -286,7 +286,7 @@ export function apply(ctx: Context, config: Config = {}): void {
               ),
             }
           },
-        })
+        }, exec.signal)
         return { kind: 'background' as const, jobId }
       }
       const operation = ctx.terminals.startSend(owner, id, { ...request, signal: exec.signal })
